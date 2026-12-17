@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"rolex/internal/session"
@@ -12,7 +11,7 @@ import (
 	"time"
 )
 
-func TestReservedResearchWhileChatBusy(t *testing.T) {
+func TestResearchWhileChatBusy(t *testing.T) {
 	db := fresh(t, filepath.Join(t.TempDir(), "db"))
 	p := policy()
 	r := p.Chats[-20]
@@ -31,17 +30,11 @@ func TestReservedResearchWhileChatBusy(t *testing.T) {
 	defer cancel()
 	input(t, g, update(1, "busy"))
 	done := make(chan error, 1)
-	go func() { done <- g.WorkLane(ctx, store.Chat) }()
+	go func() { done <- g.Work(ctx) }()
 	select {
 	case <-ctx.Done():
 		t.Fatal("chat didn't start")
 	case <-hold.entered:
-	}
-	other := update(2, "waiting")
-	other.Message.Thread = 8
-	input(t, g, other)
-	if err := g.WorkLane(ctx, store.Research); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal("reserved lane claimed private request", err)
 	}
 	for n := int64(3); n <= 5; n++ {
 		u := update(n, "same tag")
@@ -51,9 +44,9 @@ func TestReservedResearchWhileChatBusy(t *testing.T) {
 			t.Fatal("no queue feedback")
 		}
 	}
-	must(t, g.WorkLane(ctx, store.Research))
+	must(t, g.Work(ctx))
 	d := deliver(t, g, 20)
-	if d.Seq != 3 || d.Scope.Chat != -30 || d.Body != "same tag\nprivate detail" {
+	if d.Seq != 2 || d.Scope.Chat != -30 || d.Body != "same tag\nprivate detail" {
 		t.Fatal("wrong or repeated answer", d)
 	}
 	close(hold.release)

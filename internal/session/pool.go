@@ -21,26 +21,28 @@ type slot struct {
 	last      time.Time
 }
 type Pool struct {
-	mu         sync.Mutex
-	items      map[string]*slot
-	max        int
-	perAccount int
-	idle       time.Duration
-	closed     bool
-	changed    chan struct{}
+	mu          sync.Mutex
+	items       map[string]*slot
+	max         int
+	sharedLogin bool
+	idle        time.Duration
+	closed      bool
+	changed     chan struct{}
 }
 
 func New() *Pool {
-	return &Pool{items: make(map[string]*slot), max: 2, perAccount: 1, idle: 10 * time.Minute, changed: make(chan struct{})}
+	return &Pool{items: make(map[string]*slot), max: 2, idle: 10 * time.Minute, changed: make(chan struct{})}
 }
+
+const DirectCapacity = 7
 
 // Only the direct gateway uses shared Claude leases. Keep test and
 // restricted profiles exclusive. A new model for the same native ID must
 // never race an interrupted client still shutting down.
 func NewDirect() *Pool {
 	p := New()
-	p.max = 7
-	p.perAccount = 2
+	p.max = DirectCapacity
+	p.sharedLogin = true
 	return p
 }
 
@@ -67,22 +69,23 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 			s = nil
 		}
 		if account != "" && s == nil {
-			busy := 0
-			sameNative := false
+			blocked := false
 			native, _, _ := strings.Cut(key, ":")
 			for other, item := range p.items {
 				if item.account != account {
 					continue
 				}
+				previous, _, _ := strings.Cut(other, ":")
+				if p.sharedLogin && previous != native {
+					continue
+				}
 				if item.busy {
-					busy++
-					previous, _, _ := strings.Cut(other, ":")
-					sameNative = sameNative || previous == native
+					blocked = true
 				} else {
 					p.drop(other)
 				}
 			}
-			if sameNative || busy >= p.perAccount {
+			if blocked {
 				wake := p.changed
 				p.mu.Unlock()
 				select {

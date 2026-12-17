@@ -332,11 +332,10 @@ const (
 	Any Lane = iota
 	Chat
 	Jobs
-	Research
 )
 
 func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
-	if lane < Any || lane > Research {
+	if lane < Any || lane > Jobs {
 		return Turn{}, telegram.Denied
 	}
 	var t Turn
@@ -346,8 +345,7 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 		return t, e
 	}
 	defer tx.Rollback()
-	e = tx.QueryRow(`SELECT seq,scope,job,body,cmd,src FROM inbox q WHERE state='queued' AND (?=0 OR (?=1 AND job=0) OR (?=2 AND job>0)
- OR (?=3 AND job=0 AND json_extract(nullif(q.scope,''),'$.Access')='research-owner')) AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.scope=q.scope AND r.job=q.job AND r.state='running') ORDER BY seq LIMIT 1`, lane, lane, lane, lane).Scan(&t.Seq, &k, &t.Job, &t.Text, &cmd, &t.Source)
+	e = tx.QueryRow(`SELECT seq,scope,job,body,cmd,src FROM inbox q WHERE state='queued' AND (?=0 OR (?=1 AND job=0) OR (?=2 AND job>0)) AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.scope=q.scope AND r.job=q.job AND r.state='running') ORDER BY seq LIMIT 1`, lane, lane, lane).Scan(&t.Seq, &k, &t.Job, &t.Text, &cmd, &t.Source)
 	if e != nil {
 		return t, e
 	}
