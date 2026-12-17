@@ -41,11 +41,15 @@ if '--cron' in sys.argv:
         raise SystemExit('no enabled timers')
     print('rolex timers ready',active,'awaiting first result',waiting)
 
-if '--legacy' in sys.argv:
-    state = json.loads((Path.home()/'.hermes/gateway_state.json').read_text())
-    # The legacy status file retains individual records written by departed processes.
-    connected = {k for k,v in state['platforms'].items() if v.get('state')=='connected'
-                 and (v.get('writer_pid')==state['pid'] or Path('/proc',str(v.get('writer_pid'))).exists())}
-    if str(state['pid']) != pid('hermes-gateway') or connected != {'api_server','webhook'}:
-        raise SystemExit('check legacy API/webhook and disabled adapters')
-    print('legacy API, webhook connected. Discord and Telegram adapters off')
+if '--history' in sys.argv:
+    import sqlite3
+    from contextlib import closing
+    for name in ('history/state.db', 'history/profiles/research-library-617/state.db', 'archive-v1.db'):
+        path = root/name
+        if not path.is_file() or path.is_symlink():
+            raise SystemExit('missing history: '+name)
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            table = 'archive' if name=='archive-v1.db' else 'messages'
+            if not db.execute('select 1 from '+table+' limit 1').fetchone():
+                raise SystemExit('empty history: '+name)
+    print('ROLEX history ready')

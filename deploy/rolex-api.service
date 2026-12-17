@@ -1,0 +1,18 @@
+[Unit]
+Description=ROLEX private Open WebUI API
+After=rolex-env.service
+Wants=rolex-env.service
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/.rolex
+ExecStart=/usr/bin/python3 -E -s -B %h/.rolex/rolex_api.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+TimeoutStopSec=35
+
+[Install]
+WantedBy=default.target

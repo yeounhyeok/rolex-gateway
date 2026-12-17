@@ -1,4 +1,4 @@
-"""Keep the compatibility gateway's dotenv on user tmpfs. Never log values."""
+"""Keep the ROLEX dotenv on user tmpfs. Never log values."""
 from pathlib import Path
 import ipaddress
 import json
@@ -12,12 +12,12 @@ import tempfile
 from cryptography.fernet import Fernet
 
 HOME = Path.home()
-ENV = HOME/'.hermes/.env'
-SESSION = HOME/'.hermes/secrets/bw_session_raw'
+ENV = HOME/'.rolex/.env'
+SESSION = HOME/'.rolex/secrets/bw_session_raw'
 KEY = HOME/'.config/rolex/compat-env.key'
-CACHE = HOME/'.local/share/rolex-backups/compat-env.enc'
+CACHE = HOME/'.local/share/rolex-backups/rolex-env.enc'
 RUNTIME = Path('/run/user')/str(os.getuid())
-LIVE = RUNTIME/'rolex-compat'/'.env'
+LIVE = RUNTIME/'rolex'/'.env'
 
 
 def write(path, data):
@@ -76,17 +76,10 @@ def cipher():
 
 
 def verify():
-    import yaml
-    config=yaml.safe_load((HOME/'.hermes/config.yaml').read_text())['platforms']
-    if any(config[k].get('enabled') is not False for k in ('telegram','discord')):
-        raise ValueError('legacy chat adapters must be disabled')
     host=subprocess.check_output(['tailscale','ip','-4'],text=True,timeout=10).strip()
-    api=config['api_server']
-    if not api['enabled'] or api['extra']['host']!=host or not config['webhook']['enabled']:
-        raise ValueError('unexpected listener settings')
     if ENV.readlink()!=LIVE or render(private(LIVE),host)!=private(LIVE):
         raise ValueError('invalid live configuration')
-    print('Compatibility listeners verified')
+    print('ROLEX runtime environment verified')
 
 
 def refresh(check=False):
@@ -100,7 +93,7 @@ def refresh(check=False):
         print('Vaultwarden source verified, no changes')
         return
     if not ENV.is_symlink() or ENV.readlink()!=LIVE:
-        raise RuntimeError('unexpected compatibility path')
+        raise RuntimeError('unexpected ROLEX path')
     LIVE.parent.mkdir(mode=0o700,exist_ok=True)
     info=LIVE.parent.lstat()
     if info.st_uid!=os.getuid() or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
@@ -114,7 +107,7 @@ def refresh(check=False):
     else:
         write(CACHE,box.encrypt(data))
     write(LIVE,data)
-    print('Compatibility runtime environment ready')
+    print('ROLEX runtime environment ready')
 
 
 if __name__=='__main__':
@@ -127,4 +120,4 @@ if __name__=='__main__':
         else:
             refresh(sys.argv[1]=='check')
     except Exception as err:
-        raise SystemExit('Compatibility environment unavailable ('+type(err).__name__+')') from None
+        raise SystemExit('ROLEX environment unavailable ('+type(err).__name__+')') from None

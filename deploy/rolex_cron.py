@@ -19,7 +19,6 @@ HOME = Path.home()
 ROOT = HOME / '.rolex'
 STATE = ROOT / 'cron'
 SCRIPTS = ROOT / 'scripts'
-BACKUPS = HOME / '.hermes/scripts'  # IaC installs the backup and its snapshot helper together
 KST = ZoneInfo('Asia/Seoul')
 PATH = f'{HOME}/.nvm/versions/node/v22.22.0/bin:{HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin'
 SECRET = re.compile(r'(?i)\d{6,}:[\w-]{25,}|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{16,}|AKIA[A-Z0-9]{16}|bearer +\S{8,}|(?:password|passwd|secret|token|api[_-]?key|bw_session|비밀번호|인증키)["\x27 ]*[:=] *\S{4,}')
@@ -163,10 +162,13 @@ def run(job):
     if script:
         if not re.fullmatch(r'[\w-]+\.(sh|py)', script):
             raise ValueError('invalid script')
-        scripts = BACKUPS if script == 'homelab_weekly_backup.sh' else SCRIPTS
+        scripts = SCRIPTS
         path = scripts / script
         interp = '/bin/bash' if script.endswith('.sh') else '/usr/bin/python3'
-        output = execute([interp, str(path)], 7200 if script == 'homelab_weekly_backup.sh' else 300,
+        argv = [interp, str(path)]
+        if script == 'bw_session_watchdog.py':
+            argv.append('--strict')
+        output = execute(argv, 7200 if script == 'homelab_weekly_backup.sh' else 300,
                          scripts, environment())
     if job.get('no_agent'):
         return output, None

@@ -80,7 +80,7 @@ def history(src, route):
                 yield profile,chat,thread,stamp,role,body
 
 
-def build(root, hermes, force=False):
+def build(root, history_root, force=False):
     path = root/DB
     if path.exists() and not force:
         with closing(readonly(path)) as db:
@@ -95,7 +95,7 @@ def build(root, hermes, force=False):
                 CREATE INDEX rooms ON archive(profile,chat,thread,stamp);
                 CREATE VIRTUAL TABLE terms USING fts5(body,content='archive',content_rowid='rowid',tokenize='trigram',detail=none);""")
             for route in allowed_routes(root):
-                src = hermes if route[0]=='main' else hermes/'profiles'/route[0]
+                src = history_root if route[0]=='main' else history_root/'profiles'/route[0]
                 with closing(readonly(src/'state.db')) as source:
                     db.executemany('INSERT OR IGNORE INTO archive VALUES(?,?,?,?,?,?)',history(source,route))
             db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
@@ -181,7 +181,7 @@ if __name__=='__main__':
     parser.add_argument('--auto',action='store_true')
     args=parser.parse_args()
     if args.build:
-        build(ROOT,Path.home()/'.hermes',args.force)
+        build(ROOT,ROOT/'history',args.force)
     else:
         terms=[args.phrase] if args.phrase else json.load(sys.stdin)
         print('\n'.join(search(ROOT,args.seq,terms,args.offset,3 if args.auto else 8,args.auto)))

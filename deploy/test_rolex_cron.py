@@ -9,8 +9,6 @@ import unittest
 from unittest.mock import patch
 
 import rolex_cron as rc
-from migrate_cron import api_only
-from retire_discord import strip_discord
 
 
 class CronTest(unittest.TestCase):
@@ -72,30 +70,17 @@ class CronTest(unittest.TestCase):
             self.assertEqual(saved['monitor_state'],self.job['monitor_state'])
             self.assertEqual(saved['last_status'],'delivery_error')
 
-    def test_disconnect_preserves_managed_link(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)/'env'
-            runtime = Path(d)/'live'
-            path.symlink_to(runtime)
-            runtime.write_text('KEEP=ok\n')
-            strip_discord(path)
-            self.assertTrue(path.is_symlink())
-            data = 'KEEP=ok\nDISCORD_HOME_CHANNEL=x\n'
-            runtime.write_text(data)
-            with self.assertRaises(RuntimeError):
-                strip_discord(path)
-            self.assertTrue(path.is_symlink())
-            self.assertEqual(runtime.read_text(), data)
+    def test_backup_uses_native_scripts(self):
+        with patch.object(rc, 'execute', return_value='OK') as execute:
+            rc.run(dict(script='homelab_weekly_backup.sh',no_agent=True))
+            args = execute.call_args.args
+            self.assertEqual(args[0], ['/bin/bash',str(rc.ROOT/'scripts/homelab_weekly_backup.sh')])
+            self.assertEqual(args[2], rc.ROOT/'scripts')
 
-    def test_disconnect(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)/'env'
-            path.write_text('KEEP=ok\nexport DISCORD_BOT_TOKEN=example\nDISCORD_HOME_CHANNEL=x\n')
-            strip_discord(path)
-            self.assertEqual(path.read_text(),'KEEP=ok\n')
-        s=api_only('settings: {}\nplatforms:\n  telegram:\n    extra: {}\n  webhook:\n    enabled: true\n')
-        self.assertEqual(s.count('enabled: false'),2)
-        self.assertIn('webhook:\n    enabled: true',s)
+    def test_watchdog_reports_unavailable_vault(self):
+        with patch.object(rc, 'execute', return_value='') as execute:
+            rc.run(dict(script='bw_session_watchdog.py',no_agent=True))
+            self.assertEqual(execute.call_args.args[0][-1], '--strict')
 
     def test_topic(self):
         with tempfile.TemporaryDirectory() as d, patch.object(rc,'ROOT',Path(d)), patch.object(rc.urllib.request,'urlopen') as send:

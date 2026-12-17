@@ -8,7 +8,7 @@ import time
 
 home = Path.home()
 root = home / '.rolex'
-legacy = home / '.hermes/profiles/research-library-617/state.db'
+legacy = home / '.rolex/history/profiles/research-library-617/state.db'
 blocked = re.compile(r'(?i)\d{6,}:[\w-]{25,}|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{16,}|AKIA[A-Z0-9]{16}|bearer +\S{8,}|(?:password|passwd|secret|token|api[_-]?key|비밀번호|인증키)["\x27 ]*[:=] *\S{4,}|<system|\[system|\[tool|<tool_call|\[context|\[memory|\[the user sent')
 
 def snapshot(db,chat):

@@ -13,7 +13,6 @@ home=Path.home()
 root=home/'.rolex'
 src=Path(__file__).resolve().parent
 units=home/'.config/systemd/user'
-override=units/'hermes-gateway.service.d/50-rolex.conf'
 legacy=home/'.local/share/rolex-backups/direct-20261217'
 binary=src.parent/'bin/direct'
 r='rolex.service'
@@ -87,8 +86,11 @@ def apply(digest):
     if hashlib.sha256(binary.read_bytes()).hexdigest()!=digest:
         raise SystemExit('build mismatch')
     subprocess.run([binary,'preflight'],check=True)
-    if not override.exists() or override.read_bytes()!=(src/override.name).read_bytes():
-        raise SystemExit('verify exclusive Telegram polling before installation')
+    # Do not start a second consumer if an obsolete gateway is brought back.
+    old = subprocess.check_output(['systemctl','--user','show','hermes-gateway.service',
+                                   '-p','ActiveState','--value'], text=True).strip()
+    if old not in ('inactive','failed'):
+        raise SystemExit('old gateway must be stopped before installation')
     legacy.mkdir(parents=True,exist_ok=True,mode=0o700)
     stamp=str(int(time.time()))
     saved=legacy/stamp

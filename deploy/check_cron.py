@@ -75,7 +75,7 @@ def main():
         require('OnCalendar='+rc.calendar(job)[0] in unit.read_text().splitlines())
         script=job.get('monitor_script') or job.get('script')
         if script:
-            folder=rc.BACKUPS if script=='homelab_weekly_backup.sh' else rc.SCRIPTS
+            folder=rc.SCRIPTS
             require(Path(script).name==script)
             if script.endswith('.sh'):
                 subprocess.run(['/bin/bash','-n',str(folder/script)],check=True,stderr=subprocess.DEVNULL)

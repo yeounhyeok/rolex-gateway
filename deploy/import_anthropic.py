@@ -8,7 +8,12 @@ import tempfile
 
 def install(home):
     root = home / '.rolex'
-    source = home / '.hermes/.env'
+    source = home / '.rolex/.env'
+    if source.is_symlink():
+        live = Path('/run/user')/str(os.getuid())/'rolex/.env'
+        if source.readlink()!=live:
+            raise SystemExit('unexpected dotenv location')
+        source = live
     target = root / 'anthropic.key'
     for p in (source, root):
         info = p.lstat()

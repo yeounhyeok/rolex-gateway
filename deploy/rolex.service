@@ -1,6 +1,7 @@
 [Unit]
 Description=ROLEX direct Telegram gateway
-After=network-online.target
+After=network-online.target rolex-env.service
+Wants=rolex-env.service
 StartLimitIntervalSec=0
 [Service]
 WorkingDirectory=%h/.rolex

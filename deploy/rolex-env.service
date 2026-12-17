@@ -1,0 +1,19 @@
+[Unit]
+Description=ROLEX private runtime environment
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+LimitCORE=0
+ExecStart=/usr/bin/python3 -I -B %h/.rolex/rolex_env.py refresh
+ExecStartPost=/usr/bin/python3 -I -B %h/.rolex/rolex_env.py verify
+Restart=on-failure
+RestartSec=20
+TimeoutStartSec=90
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

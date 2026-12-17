@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 from cryptography.fernet import Fernet
-import legacy_env as le
+import rolex_env as le
 
 
 class Compatibility(unittest.TestCase):

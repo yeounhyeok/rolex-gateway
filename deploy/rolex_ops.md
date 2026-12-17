@@ -9,7 +9,7 @@ description: ROLEX 운영 지침, 핫 리로드, 재시작, 중단 복구, 모�
 - `~/.rolex/persona.md`와 선택 사항인 `~/.rolex/operations.md`는 UTF-8 일반 파일입니다. 각각 2,000자와 8KiB 이내로 유지하고 임시 파일을 같은 디렉터리에서 원자적으로 교체하세요. 진행 중인 요청은 그대로 두고 다음 요청의 시작 로그에서 `ROLEX profile revision`을 확인하세요. 모델 프로세스는 동일 세션으로 다시 연결됩니다. 잘못된 파일은 직전 유효 설정을 유지합니다.
 - 스킬은 `~/.rolex/skills/분류/이름/SKILL.md`에서 관리합니다. 새 스킬과 수정된 본문은 다음 요청에 읽습니다. 설치본을 고칠 때 배포 원본도 확인하세요. 과거 Hermes 명령과 MEDIA 표기에는 현재 실행기의 규칙을 우선하세요.
 - Go 실행 파일만 바뀌면 다음 절차를 사용합니다. 배포 파일·유닛·도우미가 함께 바뀌면 install.yml 전체를 적용하세요. `~/work/rolex-gateway`에서 `python3 -B deploy/stage.py`를 실행하면 테스트한 빌드가 배포 대기열에 들어갑니다. `systemctl --user status rolex-update.service`로 확인합니다. 진행 중인 요청, 미발송 답변과 기존 소비자의 자식 프로세스를 먼저 확인하세요. 실행기 내부에서 자신의 재시작을 기다리면 작업이 끝나지 않으므로 등록 후 답변을 마치세요. 기존 서비스 강제 종료, 중복 폴링, 임의의 바이너리 덮어쓰기를 피하세요.
-- `sha256sum ~/.rolex/direct /proc/$(systemctl --user show -p MainPID --value rolex.service)/exe`와 승인 빌드 해시를 대조하고 `python3 -B ~/.rolex/health.py --cron --legacy` 및 `journalctl --user -u rolex.service -n 25`의 getUpdates 상태를 확인하세요. 경로나 로그 원문은 그룹에 올리지 마세요.
+- `sha256sum ~/.rolex/direct /proc/$(systemctl --user show -p MainPID --value rolex.service)/exe`와 승인 빌드 해시를 대조하고 `python3 -B ~/.rolex/health.py --cron --history` 및 `journalctl --user -u rolex.service -n 25`의 getUpdates 상태를 확인하세요. 경로나 로그 원문은 그룹에 올리지 마세요.
 
 ## 텔레그램에서 재시작
 
@@ -37,6 +37,8 @@ description: ROLEX 운영 지침, 핫 리로드, 재시작, 중단 복구, 모�
 
 ### 이관 후 점검
 
-- 대화 스타일과 장기 기억의 운영본은 `~/.rolex/SOUL.md`, `~/.rolex/memories/`입니다. 설치 시 누락된 초기 파일만 이관합니다. 활성 예약 스크립트는 `~/.rolex/scripts/`, IaC 주간 백업과 스냅샷 도구는 `~/.hermes/scripts/`에서 관리합니다.
+- 대화 스타일·기억·스킬은 `~/.rolex/{SOUL.md,memories,skills}`에 있습니다. 주간 백업을 포함한 모든 예약 스크립트는 `~/.rolex/scripts/`에서 실행합니다. 백업 배포 원본은 IaC의 `backup/`과 `playbooks/backup_job.yml`입니다.
 - `python3 -B deploy/check_cron.py`는 설치 일정 복사본으로 성공·실패·중복 방지를 검사합니다. 실제 작업과 전송은 모의 처리합니다. `awaiting-first-run`은 이관 후 결과 대기, `retired`는 종료된 감시입니다. 종료된 작업을 일괄 활성화하지 마세요.
-- 호환 서비스는 API와 웹훅만 담당합니다. `python3 -I -B ~/.rolex/legacy_env.py verify`와 `python3 -B ~/.rolex/health.py --cron --legacy`로 확인하세요. 환경 설정은 Vaultwarden에서 관리합니다. `~/.hermes/.env`는 사용자 런타임 파일을 가리키는 링크입니다. 링크를 일반 파일로 덮어쓰거나 예전 Base64 도우미를 실행하지 마세요. 복구용 암호문과 키는 분리해 보관하고 내용을 로그에 남기지 마세요.
+- `python3 -B ~/.rolex/health.py --cron --history`로 점검합니다. 이관한 원본 DB는 `~/.rolex/history/`, 검색 색인은 `~/.rolex/archive-v1.db`입니다. 포럼별 권한과 검색 경계를 유지하세요.
+- 인증 자료는 `~/.rolex/secrets/`에서 사용합니다. Vaultwarden 원본은 `rolex-env.service`에서 읽어 권한 0600의 런타임 파일을 만듭니다. `~/.rolex/.env` 링크를 덮어쓰거나 비밀을 출력하지 마세요. Uptime Kuma 자동 복구는 폐기했습니다.
+- Open WebUI는 `rolex-api.service`와 `~/.rolex/api-routes.json`을 사용합니다. 텍스트 채팅과 SSE만 제공하며 텔레그램 작업 세션을 공유하지 않습니다. API와 환경 설정을 수정할 때는 요청 처리가 끝난 뒤 변경한 서비스만 재시작하고 기존 인증과 모델 목록을 검증합니다.

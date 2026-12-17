@@ -206,7 +206,7 @@ func runTestService(role string) error {
 		if err != nil {
 			return err
 		}
-		h := filepath.Join(home, ".hermes")
+		h := filepath.Join(home, ".rolex", "history")
 		persona, err := continuity.Persona(h, "plans/rolex-handoff-20261216/owner-prompt.md")
 		if err != nil {
 			return err
