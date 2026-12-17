@@ -41,8 +41,8 @@ def db_idle(backup=None):
 def ready(timeout=95):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
-        if subprocess.run([sys.executable,'-B',root/'health.py'],capture_output=True).returncode==0 and all(ctl('is-active','--quiet',n,check=False).returncode==0 for n in (h,r)):
-            print('direct and shared confirmed',flush=True)
+        if subprocess.run([sys.executable,'-B',root/'health.py'],capture_output=True).returncode==0 and ctl('is-active','--quiet',r,check=False).returncode==0:
+            print('ROLEX Telegram confirmed',flush=True)
             return True
         time.sleep(2)
     return False
@@ -62,54 +62,33 @@ def apply(digest):
     if hashlib.sha256(binary.read_bytes()).hexdigest()!=digest:
         raise SystemExit('build mismatch')
     subprocess.run([binary,'preflight'],check=True)
-    subprocess.run([sys.executable,'-B',src/'research.py','test'],check=True,timeout=30)
-    for file in ['enabled','rolex.service','keepalive.sh']:
-        if not (legacy/file).is_file():raise SystemExit('missing original')
-    first=not override.exists()
-    if first and not (root/'enabled').is_file():raise SystemExit('unexpected initial state')
-    if override.exists() and override.read_bytes()!=(src/override.name).read_bytes():
-        raise SystemExit('existing override differs')
+    if not override.exists() or override.read_bytes()!=(src/override.name).read_bytes():
+        raise SystemExit('verify exclusive Telegram polling before installation')
+    legacy.mkdir(parents=True,exist_ok=True,mode=0o700)
     stamp=str(int(time.time()))
     saved=legacy/stamp
     saved.mkdir(mode=0o700)
     db_idle(saved/'rolex.db')
-    for file in (units/r,root/'keepalive.sh',root/'direct',root/'research.py',home/'.hermes/.env'):
+    for file in (units/r,root/'keepalive.sh',root/'direct',root/'health.py'):
         if file.is_file():shutil.copy2(file,saved/file.name)
-    changes=first or (root/'research.py').read_bytes()!=(src/'research.py').read_bytes()
-    if changes:
-        print('draining original receiver',flush=True)
-        ctl('stop',h)
-    try:
-        db_idle()
-    except BaseException:
-        if changes:ctl('start',h)
-        raise
+    db_idle()
     ctl('stop',r)
     print('old consumer stopped',flush=True)
     try:
         db_idle(saved/'drained.db')
-        if (root/'enabled').exists():(root/'enabled').replace(saved/'enabled')
-        if first:(root/'cutover').write_text(str(int(time.time())))
-        for file in ['research.py','health.py','keepalive.sh']:
+        for file in ['health.py','keepalive.sh']:
             install(src/file,root/file,0o700)
         install(binary,root/'direct',0o700)
         install(src/r,units/r)
-        install(src/override.name,override)
         ctl('daemon-reload')
         ctl('start',r)
-        if changes:ctl('start','--no-block',h)
         if not ready():raise RuntimeError('heartbeat timeout')
     except BaseException:
-        if first:
-            print('first handover failed, restoring original',flush=True)
-            rollback()
-        else:
-            for name in ('direct','research.py','keepalive.sh'):
-                install(saved/name,root/name,0o700)
-            install(saved/r,units/r)
-            ctl('daemon-reload')
-            ctl('restart',r)
-            if changes:ctl('restart',h)
+        for name in ('direct','health.py','keepalive.sh'):
+            install(saved/name,root/name,0o700)
+        install(saved/r,units/r)
+        ctl('daemon-reload')
+        ctl('restart',r)
         raise
 if __name__=='__main__':
     os.umask(0o077)

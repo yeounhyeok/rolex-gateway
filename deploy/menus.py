@@ -1,4 +1,4 @@
-"""Manage commands for the owner, with a member-specific scope in the shared forum."""
+"""Manage the ROLEX chat menus and preserve the previous commands for each scope."""
 import json
 import os
 import sys
@@ -17,11 +17,11 @@ token=cfg['Token']
 os.umask(0o077)
 for name in ('Owner','Group','Research'):
     target={'type':'chat','chat_id':cfg[name]}
-    if name=='Research':
+    if name=='Research' and not (root/'research-team.json').exists():
         target.update(type='chat_member',user_id=cfg['Owner'])
     scope=json.dumps(target)
     before=api(token,'getMyCommands',scope=scope)
-    backup=root/('commands-before-'+name+'.json')
+    backup=root/('commands-before-'+name+'-'+target['type']+'.json')
     if '--install' in sys.argv and not backup.exists():
         with backup.open('x') as f:json.dump(before,f)
     desired=[dict(command=k,description=v) for k,v in common+(private if name=='Owner' else [])]

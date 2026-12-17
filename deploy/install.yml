@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 8c7598f00b6d6dec2b2deeab3e0444f41efb01df1e729be068366ebfc9295c22
+    digest: 6b7ff65c9e36cf50ecb03bacd17e78e17290709f220120a8f58bbfca30dcd523
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -22,7 +22,7 @@
       ansible.builtin.command:
         argv: [/usr/bin/python3, -B, "{{ repo }}/deploy/activate.py", --install, "{{ digest }}"]
       when: live.stat.checksum | default('') != digest or force_deploy | default(false) | bool
-    - name: Require direct and research queue heartbeats
+    - name: Require the ROLEX Telegram heartbeat
       ansible.builtin.command: /usr/bin/python3 -B /home/ubuntu/.rolex/health.py
       changed_when: false
       when: not ansible_check_mode
