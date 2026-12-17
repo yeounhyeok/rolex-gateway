@@ -23,7 +23,7 @@ var claudeChoices = []string{
 func modelToken(m string) string { return fmt.Sprintf("m:%x", sha256.Sum256([]byte(m)))[:18] }
 func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) (telegram.Menu, error) {
 	var out telegram.Menu
-	engine, model, e := g.db.Route(s, "")
+	engine, model, effort, e := g.selection(s, false)
 	if e != nil {
 		return out, e
 	}
@@ -31,7 +31,16 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		engine = "claude"
 		model = g.Model()
 	}
+	prefix := ""
+	if cmd == "/model" && strings.HasPrefix(action, "d:") {
+		cmd = "/default"
+		prefix = "d:"
+		action = strings.TrimPrefix(action, "d:")
+	}
 	button := func(text, act string) telegram.Button {
+		if act != "x" {
+			act = prefix + act
+		}
 		return telegram.Button{Text: text, Data: fmt.Sprintf("%s%d:%s", PickerPrefix, seq, act)}
 	}
 	mark := func(label string, selected bool) string {
@@ -41,7 +50,36 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		return label
 	}
 	cancel := button("닫기", "x")
-	out.Text = "현재 " + engine + " · " + model
+	out.Text = "현재 " + engine + " · " + model + " · 추론 " + levelName(effort)
+	if cmd == "/reasoning" {
+		if action != "home" {
+			return telegram.Menu{}, telegram.Denied
+		}
+		levels := g.levels(engine, model)
+		out.Text += "\n다음 요청의 추론 강도를 고르세요."
+		if len(levels) == 0 {
+			out.Text += "\n이 모델은 자동 설정만 가능합니다."
+		}
+		for i, v := range levels {
+			if i%3 == 0 {
+				out.Keys = append(out.Keys, nil)
+			}
+			j := len(out.Keys) - 1
+			out.Keys[j] = append(out.Keys[j], button(mark(v, v == effort), "r:"+v))
+		}
+		out.Keys = append(out.Keys, []telegram.Button{button("기본 강도 복원", "r:auto"), cancel})
+		return out, nil
+	}
+	if cmd == "/default" || cmd == "/model" {
+		b, m, f, err := g.selection(s, true)
+		if err != nil {
+			return out, err
+		}
+		out.Text += "\n내 기본값 " + b + " · " + m + " · 추론 " + levelName(f)
+		if cmd == "/default" {
+			out.Text += "\n내 기본값 변경 · 현재 대화와 모델을 따로 고르지 않은 내 대화에 적용됩니다."
+		}
+	}
 	if action == "home" {
 		a, b := "claude:0", "codex:0"
 		if cmd == "/backend" {
@@ -67,6 +105,12 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 			out.Text += "\nAnthropic API 연결을 확인할 수 없습니다."
 		}
 		out.Keys = append(out.Keys, []telegram.Button{cancel})
+		if cmd == "/model" {
+			out.Keys = append(out.Keys, []telegram.Button{button("내 기본값 변경", "d:home"), button("기본값 따르기", "inherit")})
+		}
+		if cmd == "/default" {
+			out.Keys = append(out.Keys, []telegram.Button{button("현재 모델과 추론 강도 저장", "current")})
+		}
 		return out, nil
 	}
 	family, num, ok := strings.Cut(action, ":")
@@ -77,10 +121,14 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 	} else if family == "api" {
 		models = g.api.Models
 	}
-	if cmd != "/model" || !ok || err != nil || family != "claude" && family != "codex" && family != "api" || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
+	if (cmd != "/model" && cmd != "/default") || !ok || err != nil || family != "claude" && family != "codex" && family != "api" || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
 		return telegram.Menu{}, telegram.Denied
 	}
-	out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
+	if cmd == "/default" {
+		out.Text += "\n기본 " + family + " 모델을 고르세요."
+	} else {
+		out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
+	}
 	if family == "api" {
 		out.Text += "\nAnthropic API · 구독과 별도 과금"
 	}
@@ -158,9 +206,23 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 	case action == "x":
 		in.Text = "cancel"
 		in.Reply = "선택을 닫았습니다. 설정은 그대로입니다."
+	case cmd == "/reasoning" && strings.HasPrefix(action, "r:"):
+		in.Text = strings.TrimPrefix(action, "r:")
+		if in.Text == "" {
+			return empty, none, telegram.Denied
+		}
+	case cmd == "/model" && action == "inherit":
+		in.Text = "default"
+	case cmd == "/default" && action == "current" || cmd == "/model" && action == "d:current":
+		in.Command = "/default"
+		in.Text = "current"
 	case cmd == "/backend" && (action == "b:claude" || action == "b:codex" || action == "b:"+claude.APIName && len(g.api.Models) > 0):
 		in.Text = strings.TrimPrefix(action, "b:")
-	case cmd == "/model" && strings.HasPrefix(action, "m:"):
+	case (cmd == "/default" || cmd == "/model") && strings.HasPrefix(action, "m:") || cmd == "/model" && strings.HasPrefix(action, "d:m:"):
+		if strings.HasPrefix(action, "d:") {
+			in.Command = "/default"
+			action = strings.TrimPrefix(action, "d:")
+		}
 		for _, choices := range [][]string{claudeChoices, g.codex.Models} {
 			for _, v := range choices {
 				if modelToken(v) == action {

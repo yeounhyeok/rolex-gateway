@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 13789ed90eeaf7ae14605e9e80879760f950e998e4ff33fc9e94de3eddcc16c8
+    digest: 55e48cd6f354cc77330c311a88d53d65afe8fbdc3be57cd49f54a29bfff1c75d
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -31,6 +31,23 @@
       loop:
         - {src: rolex_probe.py, dest: probe.py}
         - {src: rolex_probe.md, dest: SKILL.md}
+    - name: Seed operator-editable policy without overwriting local changes
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/operations.md"
+        dest: /home/ubuntu/.rolex/operations.md
+        force: false
+        mode: '0600'
+    - name: Prepare ROLEX operations skill
+      ansible.builtin.file:
+        path: /home/ubuntu/.rolex/skills/devops/rolex-ops
+        state: directory
+        mode: '0700'
+    - name: Install ROLEX live policy and deployment instructions
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/rolex_ops.md"
+        dest: /home/ubuntu/.rolex/skills/devops/rolex-ops/SKILL.md
+        directory_mode: '0700'
+        mode: '0600'
     - name: Verify offline speech recognition before replacing a running gateway
       ansible.builtin.command:
         argv: [/home/ubuntu/.local/share/rolex/stt/bin/python, -B, -c, "import faster_whisper, shutil; from faster_whisper.utils import download_model; assert shutil.which('ffmpeg') and download_model('small', local_files_only=True)"]
@@ -42,6 +59,14 @@
         src: "{{ repo }}/deploy/media.py"
         dest: /home/ubuntu/.rolex/media.py
         mode: '0600'
+    - name: Install the local scoped search helper
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/recall.py"
+        dest: /home/ubuntu/.rolex/recall.py
+        mode: '0600'
+    - name: Index archived Telegram history once
+      ansible.builtin.command: /usr/bin/python3 -I -B /home/ubuntu/.rolex/recall.py --build
+      changed_when: false
     - name: Switch a single consumer after the preflight and queue drain
       ansible.builtin.command:
         argv: [/usr/bin/python3, -B, "{{ repo }}/deploy/activate.py", --install, "{{ digest }}"]

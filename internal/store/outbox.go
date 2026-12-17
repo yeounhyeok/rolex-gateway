@@ -28,7 +28,7 @@ func (s *Store) TakeDelivery() (Delivery, error) {
 		return d, e
 	}
 	defer tx.Rollback()
-	e = tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,i.cmd,o.body,(i.cmd IN ('/model','/backend') AND i.body=''),coalesce(m.label,''),coalesce(f.folder,'')
+	e = tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,i.cmd,o.body,(i.cmd IN ('/model','/backend','/default','/reasoning') AND i.body=''),coalesce(m.label,''),coalesce(f.folder,'')
 		FROM outbox o JOIN inbox i USING(seq) LEFT JOIN answer_models m USING(seq) LEFT JOIN outgoing f USING(seq)
 		WHERE o.state='pending' ORDER BY o.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &d.Command, &d.Body, &d.Picker, &d.ModelLabel, &d.Export)
 	if e == sql.ErrNoRows {

@@ -326,3 +326,14 @@ func Style(home string) string {
 	}
 	return cut(strings.Join(out, "\n"), 355)
 }
+
+func (l *Library) Invalidate() {
+	l.mu.Lock()
+	l.refreshed = time.Time{}
+	l.mu.Unlock()
+	if n := l.Notes; n != nil {
+		n.mu.Lock()
+		n.checked = time.Time{}
+		n.mu.Unlock()
+	}
+}

@@ -27,14 +27,16 @@ for line in sys.stdin:
  if k=="initialized":continue
  if k=="initialize":r={"userAgent":"fixture"}
  elif k=="account/read":r=dict(userId="uid",account=dict(type="chatgpt",email="tester@example.invalid"))
- elif k=="model/list":r={"data":[dict(model="gpt-fixture",isDefault=True)]}
+ elif k=="model/list":r={"data":[dict(model="gpt-fixture",isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="high")])]}
  elif k.startswith("thread/"):
+  assert p["config"]["model_reasoning_effort"]=="high"
   assert p["config"]["tool_output_token_limit"]==2400
   assert p["config"]["model_auto_compact_token_limit"]==64000
   r=dict(model=p["model"],cwd=os.getcwd(),thread={"id":tid},approvalPolicy="never",sandbox={"type":"dangerFullAccess"})
  elif k=="turn/start":
   emit(id=m["id"],result=dict(turn={"id":"t"}))
   event("item/agentMessage/delta",delta="answer")
+  if p["input"][-1]["text"]=="ok":assert p["effort"]=="high"
   if p["input"][-1]["text"]=="hang":continue
   event("item/completed",item=dict(type="agentMessage",phase="commentary",text="not final"))
   if p["input"][-1]["text"]=="reroute":
@@ -58,7 +60,7 @@ for line in sys.stdin:
 		t.Fatal(e)
 	}
 	var id string
-	s := &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Bind: func(v string) error { id = v; return nil }}
+	s := &Stream{Config: cfg, Effort: "high", Prompt: "test", Model: cfg.Default, Bind: func(v string) error { id = v; return nil }}
 	for _, in := range []string{"ok", "reroute", "ok"} {
 		want := "gpt-fixture"
 		if in == "reroute" {

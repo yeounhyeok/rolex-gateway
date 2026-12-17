@@ -122,7 +122,7 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 		text := strings.TrimSpace(m.Text)
 		if words := strings.Fields(text); len(words) > 1 && strings.EqualFold(words[0], "@"+relayName) {
 			cmd, _, _ := strings.Cut(words[1], "@")
-			if cmd == "/model" || cmd == "/backend" || cmd == "/status" || cmd == "/now" || cmd == "/queue" || cmd == "/skill" {
+			if cmd == "/model" || cmd == "/default" || cmd == "/reasoning" || cmd == "/history" || cmd == "/memory" || cmd == "/backend" || cmd == "/status" || cmd == "/now" || cmd == "/queue" || cmd == "/skill" {
 				explicitTag = true
 				m.Text = strings.TrimSpace(text[len(words[0]):])
 			}

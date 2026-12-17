@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"regexp"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/telegram"
@@ -25,8 +26,49 @@ func (g *Engine) AttachAnthropic(api claude.API, usage func() string) {
 	g.api = api
 	g.usageSummary = usage
 }
+
+var modernClaude = regexp.MustCompile(`^(?:sonnet|haiku|opus|fable|claude-(?:fable-5|(?:opus|sonnet|haiku)-5|opus-4-[78])(?:-.*)?)$`)
+
+func (g *Engine) levels(engine, m string) []string {
+	if engine == "codex" {
+		return g.codex.Efforts[m]
+	}
+	if modernClaude.MatchString(m) {
+		return []string{"low", "medium", "high", "xhigh", "max"}
+	}
+	if strings.HasPrefix(m, "claude-opus-4-6") {
+		return []string{"low", "medium", "high", "max"}
+	}
+	if strings.HasPrefix(m, "claude-sonnet-4-6") || strings.HasPrefix(m, "claude-opus-4-5") {
+		return []string{"low", "medium", "high"}
+	}
+	return nil
+}
+func levelName(level string) string {
+	if level == "" {
+		return "자동"
+	}
+	return level
+}
+func (g *Engine) effectiveEffort(engine, model, selected string) string {
+	levels := g.levels(engine, model)
+	if selected != "" && slices.Contains(levels, selected) {
+		return selected
+	}
+	if slices.Contains(levels, "high") {
+		return "high"
+	}
+	return ""
+}
+func (g *Engine) selection(s telegram.Scope, def bool) (engine, model, effort string, err error) {
+	v, e := g.db.Selection(s, def)
+	if v.Backend == "" {
+		return "claude", g.Model(), g.effectiveEffort("claude", g.Model(), ""), e
+	}
+	return v.Backend, v.Model, g.effectiveEffort(v.Backend, v.Model, v.Effort), e
+}
 func (g *Engine) routeReply(in *telegram.Input) error {
-	active, m, e := g.db.Route(in.Scope, "")
+	active, m, effort, e := g.selection(in.Scope, false)
 	if e != nil {
 		return e
 	}
@@ -34,7 +76,34 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		active, m = "claude", g.Model()
 	}
 	arg := strings.ToLower(strings.TrimSpace(in.Text))
-	label := "ROLEX · " + active + " · " + m
+	label := "ROLEX · " + active + " · " + m + " · 추론 " + levelName(effort)
+	if in.Command == "/reasoning" {
+		levels := g.levels(active, m)
+		if arg == "" {
+			in.Reply = label
+			return nil
+		}
+		if arg != "auto" && !slices.Contains(levels, arg) {
+			in.Reply = "이 모델에서 선택할 수 없습니다. /reasoning 으로 확인하세요."
+			return nil
+		}
+		if arg == "auto" {
+			arg = g.effectiveEffort(active, m, "")
+		}
+		in.Backend, in.Model, in.Effort = active, m, arg
+		in.Reply = active + " · " + m + " · 추론 " + levelName(arg) + " 설정을 다음 요청부터 적용합니다."
+		return nil
+	}
+	if in.Command == "/model" && arg == "default" {
+		b, mod, ef, err := g.selection(in.Scope, true)
+		if err != nil {
+			return err
+		}
+		in.Backend, in.Model, in.Effort, in.Inherit = b, mod, ef, true
+		in.Reply = "내 기본 설정을 따릅니다. " + b + " · " + mod + " · 추론 " + levelName(ef)
+		return nil
+	}
+	save := in.Command == "/default"
 	if active == "codex" && !slices.Contains(g.codex.Models, m) {
 		label += " (사용 불가 · /backend claude 로 전환 가능)"
 	}
@@ -71,7 +140,9 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 	if arg == "anthropic" || arg == "api" {
 		arg = claude.APIName
 	}
-	if arg == claude.APIName || strings.HasPrefix(arg, "api:") && in.Command == "/model" {
+	if save && arg == "current" {
+		in.Backend, in.Model, in.Effort = active, m, effort
+	} else if arg == claude.APIName || strings.HasPrefix(arg, "api:") && (save || in.Command == "/model") {
 		_, selected, err := g.db.Route(in.Scope, claude.APIName)
 		if err != nil {
 			return err
@@ -98,9 +169,9 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		if arg == "codex" && !slices.Contains(g.codex.Models, in.Model) {
 			in.Model = g.codex.Default
 		}
-	} else if in.Command == "/model" && ValidModel(arg) {
+	} else if (save || in.Command == "/model") && ValidModel(arg) {
 		in.Backend, in.Model = "claude", arg
-	} else if in.Command == "/model" && slices.Contains(g.codex.Models, arg) {
+	} else if (save || in.Command == "/model") && slices.Contains(g.codex.Models, arg) {
 		in.Backend, in.Model = "codex", arg
 	} else {
 		in.Reply = "지원하는 실행기와 모델은 /model 에서 확인해 주세요."
@@ -109,6 +180,18 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 	if in.Model == "" {
 		in.Backend = ""
 		in.Reply = "Codex 로그인을 확인할 수 없어 기존 설정을 유지합니다."
+		return nil
+	}
+	in.Effort = g.effectiveEffort(in.Backend, in.Model, in.Effort)
+	if save {
+		in.SaveDefault = true
+		if active == in.Backend && m == in.Model {
+			in.Effort = effort
+		}
+		in.Reply = "내 기본 설정으로 저장했습니다. " + in.Backend + " · " + in.Model + " · 추론 " + levelName(in.Effort) + "\n이 대화와 별도 선택이 없는 내 대화에 적용됩니다."
+		if in.Backend == claude.APIName {
+			in.Reply += "\nAnthropic API 별도 과금"
+		}
 		return nil
 	}
 	if active == in.Backend && m == in.Model {

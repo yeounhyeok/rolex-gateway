@@ -129,6 +129,9 @@ except SystemExit as e:
 				}
 				return
 			}
+			if mode == "failure" && (!strings.Contains(turn.Text, "미완료 단계부터 자동 재시도") || strings.Contains(turn.Text, "자동 재실행은 진행하지 마세요")) {
+				t.Fatal("missing recovery instruction")
+			}
 			if turn.Job != 3 || turn.Source != 101 || turn.Scope != scope || turn.Backend != "claude" || turn.Model != "sonnet" || !strings.Contains(turn.Text, "evaluate metrics") || strings.Contains(turn.Text, "private-marker") || strings.Contains(turn.Text, "실패 원인") != (mode == "failure") {
 				t.Fatal("wrong handoff", turn)
 			}

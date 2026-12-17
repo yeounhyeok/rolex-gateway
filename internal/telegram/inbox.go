@@ -92,7 +92,9 @@ func (s Scope) Destination() map[string]any {
 
 type Input struct {
 	Force                        bool
-	FromPicker                   bool   // internal callback, edit the verified menu in place
+	FromPicker                   bool // internal callback, edit the verified menu in place
+	Effort                       string
+	SaveDefault, Inherit         bool
 	Backend, Model               string // validated internally before persistence
 	Scope                        Scope
 	UpdateID, MessageID, ReplyID int64
@@ -179,8 +181,8 @@ func (p Policy) Admit(u Update) (Input, error) {
 				return Input{}, Denied
 			}
 			cmd = key
-		case "/history":
-			if !dm || m.Reply != nil {
+		case "/history", "/memory":
+			if m.Reply != nil {
 				return Input{}, Denied
 			}
 			cmd = key
@@ -196,7 +198,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 			cmd = key
 		case "/help", "/start", "/job", "/stop", "/new", "/receipt", "/jobs", "/status":
 			cmd = key
-		case "/model", "/backend":
+		case "/model", "/backend", "/default", "/reasoning":
 			if len(text) > len(word)+60 {
 				return Input{}, Denied
 			}

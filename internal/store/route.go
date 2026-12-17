@@ -3,10 +3,43 @@ package store
 import (
 	"database/sql"
 	"rolex/internal/telegram"
+	"strconv"
 	"strings"
 )
 
+// A default belongs to one Telegram account across its authorized chats.
+// Resolve against the request's sequence, including delayed background jobs.
+type Selection struct{ Backend, Model, Effort string }
+type querier interface{ QueryRow(string, ...any) *sql.Row }
+
+func defaultKey(s telegram.Scope) string { return s.Bot + ":" + strconv.FormatInt(s.Sender, 10) }
+func selection(db querier, s telegram.Scope, anchor int64, onlyDefault bool) (Selection, error) {
+	var v Selection
+	var inherit bool
+	if !onlyDefault {
+		err := db.QueryRow(`SELECT backend,model,coalesce(effort,''),coalesce(inherit,0) FROM route_changes LEFT JOIN route_options USING(seq)
+ WHERE scope=? AND seq<=? ORDER BY seq DESC LIMIT 1`, s.Key(), anchor).Scan(&v.Backend, &v.Model, &v.Effort, &inherit)
+		if err != sql.ErrNoRows && (!inherit || err != nil) {
+			return v, err
+		}
+	}
+	v = Selection{}
+	err := db.QueryRow(`SELECT backend,model,effort FROM route_options JOIN route_changes USING(seq)
+ WHERE default_for<>'' AND default_for=? AND seq<=? ORDER BY seq DESC LIMIT 1`, defaultKey(s), anchor).Scan(&v.Backend, &v.Model, &v.Effort)
+	if err == sql.ErrNoRows {
+		return Selection{}, nil
+	}
+	return v, err
+}
+func (s *Store) Selection(scope telegram.Scope, def bool) (Selection, error) {
+	return selection(s.db, scope, 1<<63-1, def)
+}
+
 func (s *Store) Route(scope telegram.Scope, engine string) (name, model string, err error) {
+	if engine == "" {
+		v, e := s.Selection(scope, false)
+		return v.Backend, v.Model, e
+	}
 	err = s.db.QueryRow("SELECT backend,model FROM route_changes WHERE scope=? AND (?='' OR backend=?) ORDER BY seq DESC LIMIT 1", scope.Key(), engine, engine).Scan(&name, &model)
 	if err == sql.ErrNoRows {
 		return "", "", nil
@@ -18,7 +51,14 @@ func (t Turn) PoolKey() string {
 	if t.Model == "" {
 		return t.Native
 	}
-	return t.Native + ":" + t.HistoryBackend() + ":" + t.Model
+	key := t.Native + ":" + t.HistoryBackend() + ":" + t.Model
+	if t.Revision != "" {
+		key += ":" + t.Revision
+	}
+	if t.Effort != "" {
+		key += ":" + t.Effort
+	}
+	return key
 }
 func (t Turn) SourceKey(name string) string {
 	if t.Backend == "codex" || t.Backend == "anthropic-api" || t.Alternate {
@@ -115,9 +155,10 @@ func (s *Store) SeedHandoff() error {
 func (s *Store) MenuCommand(scope telegram.Scope, seq, mid int64) (string, error) {
 	var cmd string
 	e := s.db.QueryRow(`SELECT i.cmd FROM inbox i JOIN outbox o USING(seq)
- WHERE i.seq=? AND i.scope=? AND i.cmd IN ('/model','/backend') AND i.body='' AND i.state='done'
+ WHERE i.seq=? AND i.scope=? AND i.cmd IN ('/model','/backend','/default','/reasoning') AND i.body='' AND i.state='done'
  AND o.state='sent' AND o.sent_id=? AND i.created>=unixepoch()-1800
- AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.seq>i.seq AND n.cmd IN ('/model','/backend','/new'))`, seq, scope.Key(), mid).Scan(&cmd)
+ AND NOT EXISTS(SELECT 1 FROM route_options WHERE default_for=? AND seq>i.seq)
+ AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.seq>i.seq AND n.cmd IN ('/model','/backend','/default','/reasoning','/new'))`, seq, scope.Key(), mid, defaultKey(scope)).Scan(&cmd)
 	if e == sql.ErrNoRows {
 		return "", telegram.Denied
 	}

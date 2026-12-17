@@ -182,6 +182,9 @@ func (p Profile) Skill(s telegram.Scope, arg string) (Item, string, error) {
 	if body == "" || p.SkillHome == "" && utf8.RuneCountInString(body) > 3000 {
 		return Item{}, "", telegram.Denied
 	}
+	if p.SkillHome != "" {
+		body = Compatible(body)
+	}
 	return item("skill:"+strings.TrimSpace(spec), body), task, nil
 }
 func excerpt(text, title string) string {

@@ -32,6 +32,10 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	Learn, Tools, Recovery bool
+	Skill, Question        string
+	Instructions, Revision string
+	Effort                 string
 	Export                 string
 	Alternate              bool
 	Plan                   Plan
@@ -131,9 +135,17 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 	state := "queued"
 	reply := ""
 	switch in.Command {
+	case "/memory":
+		state = "done"
+		if reply, e = memoryCommand(tx, in, a.Seq); e != nil {
+			return a, e
+		}
+		if _, e = tx.Exec("UPDATE inbox SET body='' WHERE seq=?", a.Seq); e != nil {
+			return a, e
+		}
 	case "/history":
 		// A ticket only. Never persist the search term or the returned text.
-		if in.Scope.Kind != "dm" || in.Text != "" || in.ReplyID != 0 {
+		if in.Text != "" || in.ReplyID != 0 {
 			return a, telegram.Denied
 		}
 		state = "done"
@@ -233,7 +245,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		}
 	case "/help", "/start":
 		state = "done"
-		reply = "ROLEX · /backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
+		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
 		if e == nil && in.Command == "/status" && in.Reply != "" {
@@ -257,10 +269,19 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 			return a, e
 		}
 		state = "done"
-	case "/model", "/backend":
+	case "/model", "/backend", "/default", "/reasoning":
 		if in.Backend != "" && in.Model != "" {
 			if _, e = tx.Exec("INSERT INTO route_changes(seq,scope,backend,model) VALUES(?,?,?,?)", a.Seq, key, in.Backend, in.Model); e != nil {
 				return a, e
+			}
+			def := ""
+			if in.SaveDefault {
+				def = defaultKey(in.Scope)
+			}
+			if in.Effort != "" || in.Inherit || in.SaveDefault {
+				if _, e = tx.Exec("INSERT INTO route_options(seq,effort,inherit,default_for) VALUES(?,?,?,?)", a.Seq, in.Effort, in.Inherit || in.SaveDefault, def); e != nil {
+					return a, e
+				}
 			}
 		}
 		reply, state = in.Reply, "done"
@@ -401,16 +422,18 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 	if t.Job > 0 {
 		// A background follow-up inherits the initiating turn's route, even
 		// when the user changes providers while the command is running.
-		if e = tx.QueryRow("SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?)", t.Job, t.Job).Scan(&anchor); e != nil {
+		if e = tx.QueryRow("SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?), EXISTS(SELECT 1 FROM background WHERE seq=? AND result<>0 AND closed IS NOT NULL)", t.Job, t.Job, t.Seq).Scan(&anchor, &t.Recovery); e != nil {
 			return t, e
 		}
 	}
-	if e = tx.QueryRow("SELECT backend,model FROM route_changes WHERE scope=? AND seq<=? ORDER BY seq DESC LIMIT 1", k, anchor).Scan(&t.Backend, &t.Model); e != nil && e != sql.ErrNoRows {
-		return t, e
+	v, err := selection(tx, t.Scope, anchor, false)
+	if err != nil {
+		return t, err
 	}
+	t.Backend, t.Model, t.Effort = v.Backend, v.Model, v.Effort
 	if cmd == "" && t.Job == 0 && t.FileID == "" {
 		// Messages typed while the previous answer was running become one turn, in order.
-		rows, qe := tx.Query(`SELECT seq,CASE WHEN EXISTS(SELECT 1 FROM attachment WHERE seq=inbox.seq) THEN 'media' ELSE cmd END,body FROM inbox WHERE scope=? AND job=0 AND state='queued' AND seq>? AND seq<coalesce((SELECT min(seq) FROM route_changes WHERE scope=? AND seq>?),9223372036854775807) ORDER BY seq LIMIT 9`, k, t.Seq, k, t.Seq)
+		rows, qe := tx.Query(`SELECT seq,CASE WHEN EXISTS(SELECT 1 FROM attachment WHERE seq=inbox.seq) THEN 'media' ELSE cmd END,body FROM inbox WHERE scope=? AND job=0 AND state='queued' AND seq>? AND seq<coalesce((SELECT min(seq) FROM route_changes LEFT JOIN route_options USING(seq) WHERE (scope=? OR default_for=?) AND seq>?),9223372036854775807) ORDER BY seq LIMIT 9`, k, t.Seq, k, defaultKey(t.Scope), t.Seq)
 		if qe != nil {
 			return t, qe
 		}
@@ -489,6 +512,9 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 	}
 	if n, _ := r.RowsAffected(); n != 1 {
 		return Stale
+	}
+	if e = learn(tx, t, text, ok); e != nil {
+		return e
 	}
 	if ok {
 		if t.Export != "" {

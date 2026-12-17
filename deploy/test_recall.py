@@ -1,0 +1,59 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import recall
+
+
+class SearchTest(unittest.TestCase):
+    def test_scoped_search(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            s = dict(Bot='hermes_rolex_bot', Profile='main', Chat=-10, Sender=42,
+                     Thread=7, Kind='topic', Access='forum-owner')
+            scope = json.dumps(s)
+            (root/'telegram.json').write_text(json.dumps(dict(Owner=42,Group=-10,Research=-11)))
+            man = dict(version=1,requires_live_acl=True,bot=s['Bot'],
+                       purpose='history_lookup_only_not_authorization_or_send_targets',
+                       routes=[dict(profile='main',chat_id='-10',thread_id='7',kind='topic',legacy_session_id='current')])
+            (root/'history.json').write_text(json.dumps(man))
+            with sqlite3.connect(root/'state.db') as db:
+                db.executescript("""CREATE TABLE sessions(id, user_id, profile_name, origin_json, source,
+                  session_key, chat_type, chat_id, thread_id, archived,hidden,auto_archived);
+                  CREATE TABLE messages(timestamp,role,content,session_id,active,compacted,_compressed_summary,
+                  observed,display_kind,tool_name,tool_calls,tool_call_id,tool_call_uid,tool_call_uids,finish_reason);""")
+                for sid,thread in [('older','7'),('current','7'),('wrong','8')]:
+                    origin=dict(user_id='42',platform='telegram',chat_type='group',chat_id='-10',thread_id=thread)
+                    db.execute("INSERT INTO sessions VALUES(?,'42',NULL,?,'telegram',?,'group','-10','7',0,0,0)",
+                               (sid,json.dumps(origin),'agent:main:telegram:group:-10:7'))
+                    for value in [sid+' 서버 network','password=bad 서버 network']:
+                        db.execute("""INSERT INTO messages VALUES(1000,'user',?,?,0,1,0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL)""",
+                                   (value,sid))
+            recall.build(root,root)
+            with sqlite3.connect(root/'rolex.db') as db:
+                db.executescript("""CREATE TABLE inbox(seq,src,scope,cmd,state,body,created);
+                   CREATE TABLE outbox(seq,state,body);""")
+                for i in range(1,5):
+                    db.execute("INSERT INTO inbox VALUES(?,100,?,'',?,'서버 network',2000)",
+                               (i,json.dumps(dict(s,Thread=8)) if i==2 else scope,'running' if i==4 else 'done'))
+                db.executescript("""INSERT INTO outbox VALUES(1,'sent','최근 서버 network');
+                INSERT INTO outbox VALUES(2,'sent','wrong 서버 network');
+                INSERT INTO outbox VALUES(3,'unknown','wrong 서버 network');""")
+            for term in ['서버','network']:
+                text=str(recall.search(root,4,[term]))
+                self.assertIn('최근',text)
+                self.assertIn('older',text)
+                self.assertNotIn('wrong',text)
+                self.assertNotIn('password',text)
+            with self.assertRaises(ValueError):
+                recall.search(root,1,['서버'])
+            with sqlite3.connect(root/'rolex.db') as db:
+                db.execute("UPDATE inbox SET cmd='/new' WHERE seq=3")
+            self.assertEqual([],recall.search(root,4,['서버'],automatic=True))
+            self.assertTrue(recall.search(root,4,['서버']))
+
+
+if __name__=='__main__':
+    unittest.main()

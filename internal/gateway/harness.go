@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"rolex/internal/continuity"
+	"rolex/internal/legacy"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
 	"strings"
@@ -125,7 +126,7 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	g.setWebMode(t, query, result.Local || len(notes) > 0)
 	history := "none"
 	recall := false
-	for _, word := range []string{"이전", "기억", "지난", "대화", "아까", "저번", "전에", "기존", "방금", "이어서", "다시", "그거", "계속"} {
+	for _, word := range []string{"예전", "과거", "옛날", "이전", "기억", "지난", "대화", "아까", "저번", "전에", "기존", "방금", "이어서", "다시", "그거", "계속"} {
 		if strings.Contains(query, word) {
 			recall = true
 			break
@@ -155,7 +156,32 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	}
 
 	// Previous tasks and current jobs must not share implicit history.
-	if len(result.Terms) > 0 && (recall || len(result.Hits) == 0 && !t.Resume) && g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
+	if g.RecallPath != "" && recall && t.Job == 0 && t.FileID == "" && g.historyAllows(t.Scope) {
+		var keys []string
+		for _, k := range continuity.Terms(query) {
+			switch k {
+			case "예전", "과거", "이전", "전에", "옛날", "대화", "기억", "지난", "저번", "아까", "방금", "이어서", "계속", "찾아줘", "알려", "기억나", "검색", "내용", "했었", "했던", "언급", "관련된", "무슨":
+				continue
+			}
+			if legacy.ValidPhrase(k) {
+				keys = append(keys, k)
+			}
+			if len(keys) == 5 {
+				break
+			}
+		}
+		if len(keys) > 0 {
+			sub, cancel := context.WithTimeout(ctx, 2*time.Second)
+			body, err := g.archive(sub, t.Seq, keys, true)
+			cancel()
+			if err != nil {
+				history = "unavailable"
+			} else if body != "" {
+				history = "matched"
+				result.Hits = append([]continuity.Hit{{Kind: "대화", Name: "동일 토픽 과거 기록 · 인용", Text: body}}, result.Hits...)
+			}
+		}
+	} else if g.RecallPath == "" && len(result.Terms) > 0 && (recall || len(result.Hits) == 0 && !t.Resume) && g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
 		terms := make([]string, 0, 5)
 		for _, w := range result.Terms {
 			if len(w) >= 3 {
@@ -188,6 +214,12 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	var hits []continuity.Hit
 	size := 0
 	for _, hit := range result.Hits {
+		if hit.Kind == "스킬" {
+			if t.Skill == "" {
+				t.Skill = hit.Name
+			}
+			hit.Text = continuity.Compatible(hit.Text)
+		}
 		n := utf8.RuneCountInString(hit.Text)
 		if budget-size < 100 {
 			break

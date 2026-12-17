@@ -203,6 +203,7 @@ func (p Pair) open(ctx context.Context, id Identity, model, prompt, native strin
 			c.LocalOnly = LocalOnly(ctx)
 			c.Prompt = prompt
 			c.Model = model
+			c.Effort, _ = ctx.Value(effortKey{}).(string)
 			if ownerTools {
 				// Operator-staged, read-only input, separate from account and session state.
 				c.Dir = filepath.Join(root, "test-input")
@@ -253,4 +254,10 @@ func EnrolledPair(ctx context.Context, root, bin string) (Pair, error) {
 		return Pair{}, ErrAccount
 	}
 	return p, nil
+}
+
+type effortKey struct{}
+
+func WithEffort(ctx context.Context, level string) context.Context {
+	return context.WithValue(ctx, effortKey{}, level)
 }

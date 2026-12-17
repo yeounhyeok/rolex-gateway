@@ -39,6 +39,8 @@ type Engine struct {
 	usageSummary func() string
 	harness      *harness
 	yolo         bool
+	RecallPath   string
+	Refresh      func() continuity.Profile
 	Media        *Media
 	Download     func(context.Context, string) ([]byte, error)
 	history      *privateHistory
@@ -120,10 +122,10 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if in.Command == "/history" {
 		return g.queueHistory(in)
 	}
-	if in.Command == "/backend" && !g.routing {
+	if (in.Command == "/backend" || in.Command == "/default" || in.Command == "/reasoning") && !g.routing {
 		return store.Action{}, telegram.Denied
 	}
-	if g.routing && (in.Command == "/backend" || in.Command == "/model" || in.Command == "/status" && in.Text == "") {
+	if g.routing && (in.Command == "/default" || in.Command == "/reasoning" || in.Command == "/backend" || in.Command == "/model" || in.Command == "/status" && in.Text == "") {
 		if e = g.routeReply(&in); e != nil {
 			return store.Action{}, e
 		}
@@ -185,6 +187,9 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if g.routing && t.Backend == "" {
 		t.Backend = "claude"
 		t.Model = g.Model()
+	}
+	if g.routing {
+		t.Effort = g.effectiveEffort(t.Backend, t.Model, t.Effort)
 	}
 	claimed := time.Now()
 	k := lane{t.Scope, t.Job}
@@ -255,6 +260,8 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 	}
 	original := t.Text
+	t.Question = original
+	t.Learn = g.yolo && g.routing && !g.policy().Chats[t.Scope.Chat].PeerBots[t.Scope.Sender]
 	if g.prepare != nil {
 		if err := g.prepare(&t); err != nil {
 			if errors.Is(err, claude.ErrAccount) && g.policy().Allows(t.Scope, priv) {
@@ -271,7 +278,13 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 	}
 	if g.harness != nil {
+		if t.Recovery {
+			original = t.Text
+		}
 		g.ground(ctx, &t, original)
+		if t.Learn {
+			g.applyLessons(&t, original)
+		}
 		if g.routing {
 			h, e := g.db.Handoff(t)
 			if e != nil {
@@ -316,7 +329,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	toolCount := 0
 	firstMS := int64(-1)
 	cold := false
-	if delta != nil {
+	if delta != nil || t.Learn {
 		emit := delta
 		delta = func(piece string) {
 			if strings.HasPrefix(piece, backend.ToolMark) {
@@ -324,7 +337,9 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			} else if firstMS < 0 && strings.TrimSpace(piece) != "" {
 				firstMS = time.Since(claimed).Milliseconds()
 			}
-			emit(piece)
+			if emit != nil {
+				emit(piece)
+			}
 		}
 	}
 	if g.routing && g.yolo {
@@ -412,6 +427,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			t.Export = filepath.Base(exportDir)
 		}
 	}
+	t.Tools = toolCount > 0
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
 	if e != nil {
 		t.Export = ""
@@ -451,6 +467,9 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 		defer os.RemoveAll(filepath.Join(g.Media.Root, "outgoing", d.Export))
 	}
 	if !g.AudienceOK(ctx, d.Scope) {
+		if d.Command == "/history" || d.Command == "/memory" {
+			return g.db.CompleteDelivery(d, 0, true)
+		}
 		d.ModelLabel = ""
 		d.Export = ""
 		d.Body = "포럼 이용 권한을 확인할 수 없어 답변을 보호했습니다. DM에서 다시 요청해 주세요."

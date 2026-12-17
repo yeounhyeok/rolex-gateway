@@ -25,6 +25,7 @@ import (
 type Config struct {
 	Binary, Home, Dir, Identity, Default string
 	Models                               []string
+	Efforts                              map[string][]string
 }
 type wire struct {
 	ID                    json.RawMessage
@@ -146,18 +147,26 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 	cfg.Identity = c.identity()
 	var catalog struct {
 		Data []struct {
-			Model             string
-			IsDefault, Hidden bool
+			Model                     string
+			IsDefault, Hidden         bool
+			SupportedReasoningEfforts []struct{ ReasoningEffort string }
 		}
 	}
 	if cfg.Identity == "" || c.call("model/list", obj{}, &catalog) != nil {
 		return Config{}, backend.ErrAccount
 	}
 	cfg.Models = nil
+	cfg.Efforts = map[string][]string{}
 	cfg.Default = ""
 	for _, x := range catalog.Data {
 		if !x.Hidden && modelPattern.MatchString(x.Model) {
 			cfg.Models = append(cfg.Models, x.Model)
+			for _, v := range x.SupportedReasoningEfforts {
+				switch v.ReasoningEffort {
+				case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+					cfg.Efforts[x.Model] = append(cfg.Efforts[x.Model], v.ReasoningEffort)
+				}
+			}
 			if x.IsDefault {
 				cfg.Default = x.Model
 			}
@@ -170,10 +179,10 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 }
 
 type Stream struct {
-	Config                Config
-	Model, Prompt, Thread string
-	Bind                  func(string) error
-	c                     *client
+	Config                        Config
+	Model, Prompt, Thread, Effort string
+	Bind                          func(string) error
+	c                             *client
 }
 
 func (s *Stream) Close() {
@@ -201,10 +210,19 @@ func (s *Stream) open(ctx context.Context) error {
 	// Limit history growth in ROLEX only. Keep the native thread and its
 	// compaction summary, including when the process resumes after idling.
 	cfg := obj{
-		"web_search": "disabled", "model_reasoning_effort": "low",
+		"web_search":                     "disabled",
 		"features":                       obj{"memories": false},
 		"tool_output_token_limit":        2400,
 		"model_auto_compact_token_limit": 64000,
+	}
+	levels := s.Config.Efforts[s.Model]
+	if s.Effort != "" {
+		if !slices.Contains(levels, s.Effort) {
+			return backend.ErrAccount
+		}
+		cfg["model_reasoning_effort"] = s.Effort
+	} else if slices.Contains(levels, "high") {
+		cfg["model_reasoning_effort"] = "high"
 	}
 	if !backend.LocalOnly(ctx) {
 		cfg["web_search"] = "live"
@@ -302,7 +320,11 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
-	if e := c.call("turn/start", obj{"threadId": s.Thread, "input": inputs}, &start); e != nil || start.Turn.ID == "" {
+	request := obj{"threadId": s.Thread, "input": inputs}
+	if s.Effort != "" {
+		request["effort"] = s.Effort
+	}
+	if e := c.call("turn/start", request, &start); e != nil || start.Turn.ID == "" {
 		return zero, backend.ErrProtocol
 	}
 	mu.Lock()

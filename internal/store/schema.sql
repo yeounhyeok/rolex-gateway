@@ -66,3 +66,13 @@ CREATE TABLE IF NOT EXISTS background(
  anchor INTEGER NOT NULL, token TEXT UNIQUE NOT NULL, started INTEGER, result INTEGER, closed INTEGER);
 CREATE INDEX IF NOT EXISTS background_open ON background(seq) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS outgoing(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),folder TEXT NOT NULL UNIQUE);
+
+CREATE TABLE IF NOT EXISTS route_options(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), effort TEXT NOT NULL, inherit INTEGER NOT NULL, default_for TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS default_routes ON route_options(default_for,seq) WHERE default_for<>'';
+CREATE INDEX IF NOT EXISTS scoped_history ON inbox(scope,seq);
+-- Scoped skill supplements are never written into another sender's system prompt.
+CREATE TABLE IF NOT EXISTS lessons(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL, topic TEXT NOT NULL,
+ skill TEXT NOT NULL, keywords TEXT NOT NULL, body TEXT NOT NULL, source INTEGER NOT NULL REFERENCES inbox(seq),
+ revisions INTEGER NOT NULL DEFAULT 1, UNIQUE(scope,kind,topic));
+CREATE INDEX IF NOT EXISTS scope_lessons ON lessons(scope,source DESC);

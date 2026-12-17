@@ -148,6 +148,7 @@ func (a API) Open(ctx context.Context, model, prompt, native string, resume bool
 		return nil, ErrAccount
 	}
 	c.Prompt, c.Model, c.LocalOnly = prompt, model, LocalOnly(ctx)
+	c.Effort, _ = ctx.Value(effortKey{}).(string)
 	return c.OpenAgent(native, resume)
 }
 

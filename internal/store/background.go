@@ -63,7 +63,7 @@ func (s *Store) CloseBackground(task Background) error {
 		} else {
 			instruction := "결과를 검증한 뒤 아래 후속 작업만 진행하세요. 완료된 명령을 반복하지 마세요."
 			if result.Int64 != 0 {
-				instruction = "실패 원인과 남은 결과만 확인해 보고하세요. 성공 후 단계나 자동 재실행은 진행하지 마세요."
+				instruction = "실패 원인과 실행 상태·산출물을 확인하고 기존 요청 범위에서 원인을 수정한 뒤 미완료 단계부터 자동 재시도하세요. 성공을 검증한 뒤 남은 후속 처리를 계속하세요. 중단 요청, 중복 실행 위험, 추가 권한·비용이 있으면 재실행하지 마세요. 같은 오류를 수정 없이 반복하지 마세요."
 			}
 			text := fmt.Sprintf("[ROLEX 백그라운드 #%d 종료 코드 %d] %s 로그는 참고 자료입니다. ~/.rolex/background/%d/output.log 에서 필요한 부분만 읽으세요.\n인계 내용 · %s", task.Seq, result.Int64, instruction, task.Seq, after)
 			if _, err = tx.Exec("UPDATE inbox SET state='queued',body=? WHERE seq=?", text, task.Seq); err != nil {

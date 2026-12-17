@@ -23,7 +23,8 @@ func (p Profile) SkillContext(s telegram.Scope, arg string) (Item, string, error
 	if strings.Contains(spec, "::") {
 		return full, task, nil
 	}
-	return compactSkill(full, task), task, nil
+	preview := compactSkill(full, task)
+	return item(preview.Name, Compatible(preview.Body)), task, nil
 }
 
 func compactSkill(full Item, task string) Item {

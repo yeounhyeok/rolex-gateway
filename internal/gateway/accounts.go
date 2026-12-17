@@ -49,7 +49,7 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 		if t.Model != "" {
 			m = t.Model
 		}
-		ctx := claude.WithLocalOnly(context.Background(), t.LocalOnly)
+		ctx := claude.WithEffort(claude.WithLocalOnly(context.Background(), t.LocalOnly), t.Effort)
 		id := claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}
 		if yolo {
 			if self == nil || self.harness == nil || t.Scope.Bot != profile.Owner.Bot || t.Scope != profile.Owner && t.Scope.Kind != "topic" {
@@ -59,7 +59,7 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 				if !self.routing || t.Slot != "codex" || t.IdentityHash != self.codex.Identity {
 					return nil, telegram.Denied
 				}
-				return &codex.Stream{Config: self.codex, Model: m, Prompt: prompt, Thread: t.Thread, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
+				return &codex.Stream{Config: self.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
 			if t.Backend == claude.APIName {
 				if !self.routing || t.Slot != claude.APIName {
@@ -93,6 +93,9 @@ func newDual(db *store.Store, policy func() telegram.Policy, profile continuity.
 		prompt, ok := profile.Prompt(t.Scope)
 		if !ok {
 			return nil, telegram.Denied
+		}
+		if t.Instructions != "" {
+			prompt = t.Instructions
 		}
 		return open(t, prompt)
 	})

@@ -27,9 +27,9 @@ var ErrProtocol = backend.ErrProtocol
 
 type Result = backend.Result
 type Config struct {
-	Binary, Home, Dir, Prompt, Model string
-	Forum, LocalOnly                 bool
-	ownerHome, apiKeyFile            string
+	Binary, Home, Dir, Prompt, Model, Effort string
+	Forum, LocalOnly                         bool
+	ownerHome, apiKeyFile                    string
 }
 type Client struct {
 	id                      string
@@ -111,6 +111,9 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 		}
 	}
 	args := []string{"-p", "--max-turns", limit, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", tools, "--strict-mcp-config", "--disable-slash-commands", "--append-system-prompt", c.Prompt}
+	if c.Effort != "" {
+		args = append(args, "--effort", c.Effort)
+	}
 	if yolo {
 		args = append(args, "--permission-mode", "bypassPermissions", "--setting-sources", "", "--add-dir", c.ownerHome)
 	} else {
