@@ -59,7 +59,9 @@ for raw in sys.stdin:
    time.sleep(.03)
   print(json.dumps(dict(type="system",subtype="compact_boundary",session_id=sid)))
   print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))
-  print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text="자료를 확인하고 있습니다. 다음")))),flush=True)
+  text="자료를 확인한 뒤 채택하겠습니다."
+  print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text=text)))))
+  print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="text",text=text)]))),flush=True)
   for _ in range(100):
    if os.path.exists(home+"/released"):break
    time.sleep(.03)
@@ -260,7 +262,7 @@ for raw in sys.stdin:
 	var preview *gateway.Live
 	for time.Now().Before(until) && preview == nil {
 		for _, l := range g.LiveTurns() {
-			if l.Compacting() {
+			if l.View().Compacting {
 				preview = l
 				break
 			}
@@ -280,8 +282,8 @@ for raw in sys.stdin:
 	for time.Now().Before(deadline) {
 		ready := false
 		for _, l := range g.LiveTurns() {
-			tools, body, _, done := l.View()
-			if len(tools) > 0 && body != "" && done.IsZero() {
+			v := l.View()
+			if len(v.Tools) > 0 && v.Complete && v.Done.IsZero() {
 				ready = true
 			}
 		}
@@ -291,7 +293,7 @@ for raw in sys.stdin:
 		time.Sleep(10 * time.Millisecond)
 	}
 	edits.liveStep(ctx, g, &wire, db, owner, topics)
-	if strings.Contains(wire.body, "정리 중") || !strings.Contains(wire.body, "🔧 Bash") || !strings.Contains(wire.body, "자료를") || strings.Contains(wire.body, "secret-command") {
+	if strings.Contains(wire.body, "정리 중") || !strings.Contains(wire.body, "🔧 Bash") || !strings.HasSuffix(wire.body, "자료를 확인한 뒤 채택하겠습니다.") || strings.Contains(wire.body, "secret-command") {
 		t.Fatal("shared live preview", wire.body)
 	}
 	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))

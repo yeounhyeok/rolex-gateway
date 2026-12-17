@@ -329,6 +329,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if t.Job == 0 && t.Command == "" {
 		if lv := g.startLive(t.Seq, t.Source, t.Scope); lv != nil {
 			delta = lv.add
+			ctx = backend.WithTextComplete(ctx, lv.completeText)
 			defer func() {
 				if ctx.Err() != nil {
 					lv.close("⛔ 중단되었습니다.")

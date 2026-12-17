@@ -12,23 +12,24 @@ func TestLiveAccumulates(t *testing.T) {
 	l.add("앞")
 	l.add(claude.ToolMark + "🔧 Bash: ls")
 	l.add("뒤")
-	tools, text, v, done := l.View()
+	view := l.View()
+	tools, text, v, done := view.Tools, view.Text, view.Version, view.Done
 	if len(tools) != 1 || text != "앞\n\n뒤" || v != 3 || !done.IsZero() {
 		t.Fatalf("%v %q %d", tools, text, v)
 	}
 	l.add(backend.CompactStart)
-	if !l.Compacting() {
+	if !l.View().Compacting {
 		t.Fatal("missing compact notice")
 	}
 	l.add(backend.CompactEnd)
-	if l.Compacting() {
+	if l.View().Compacting {
 		t.Fatal("stale compact notice")
 	}
-	if got, body, version, _ := l.View(); body != text || len(got) != len(tools) || version != v+2 {
+	if x := l.View(); x.Text != text || len(x.Tools) != len(tools) || x.Version != v+2 {
 		t.Fatal("progress leaked into content")
 	}
 	l.finish()
-	if _, _, _, d := g.LiveFor(5).View(); d.IsZero() {
+	if g.LiveFor(5).View().Done.IsZero() {
 		t.Fatal("not finished")
 	}
 	g.LiveDrop(5)
@@ -37,5 +38,31 @@ func TestLiveAccumulates(t *testing.T) {
 	}
 	if (&Engine{}).startLive(1, 1, g.scopeForTest()) != nil {
 		t.Fatal("live must stay off by default")
+	}
+}
+
+func TestLiveCompletedMessage(t *testing.T) {
+	l := &Live{}
+	l.add("확인한 뒤 ")
+	l.add("채택하겠습니다.")
+	l.completeText("stale block")
+	if l.View().Complete {
+		t.Fatal("wrong provider block released the tail")
+	}
+	l.completeText("확인한 뒤 채택하겠습니다.")
+	l.add(backend.ToolMark + "🔧 Shell")
+	a := l.View()
+	if !a.Complete || a.LastTool.IsZero() || a.Version != 4 || a.Text != "확인한 뒤 채택하겠습니다." {
+		t.Fatal(a)
+	}
+	l.add("다음")
+	b := l.View()
+	if b.Complete || b.Text != a.Text+"\n\n다음" || b.Version != 5 {
+		t.Fatal(b)
+	}
+	l.completeText("다음")
+	l.add("새 발췌")
+	if l.View().Complete || l.View().Text != b.Text+"\n\n새 발췌" {
+		t.Fatal(l.View())
 	}
 }

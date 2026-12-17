@@ -49,10 +49,11 @@ for line in sys.stdin:
   emit(id=m["id"],result=dict(turn={"id":"t"}))
   event("item/started",item=dict(type="contextCompaction"))
   event("item/completed",item=dict(type="contextCompaction"))
+  event("item/agentMessage/delta",delta="not final")
+  event("item/completed",item=dict(type="agentMessage",phase="commentary",text="not final"))
   event("item/agentMessage/delta",delta="answer")
   if p["input"][-1]["text"]=="ok":assert p["effort"]=="high"
   if p["input"][-1]["text"]=="hang":continue
-  event("item/completed",item=dict(type="agentMessage",phase="commentary",text="not final"))
   if p["input"][-1]["text"]=="reroute":
    event("model/rerouted",toModel="gpt-other")
   emit(method="model/rerouted",params=dict(threadId=tid,turnId="old",toModel="gpt-wrong"))
@@ -80,9 +81,10 @@ for line in sys.stdin:
 		if in == "reroute" {
 			want = "gpt-other"
 		}
-		var progress []string
-		r, err := s.Send(ctx, in, func(s string) { progress = append(progress, s) })
-		if !r.Compacted || strings.Join(progress, "") != backend.CompactStart+backend.CompactEnd+"answer" {
+		var progress, completed []string
+		observed := backend.WithTextComplete(ctx, func(text string) { completed = append(completed, text) })
+		r, err := s.Send(observed, in, func(s string) { progress = append(progress, s) })
+		if !r.Compacted || strings.Join(progress, "") != backend.CompactStart+backend.CompactEnd+"not finalanswer" || strings.Join(completed, "|") != "not final|answer" {
 			t.Fatal("invalid compaction progress", progress, err)
 		}
 		if err != nil || r.Text != "answer" || id == "" || r.Model != want {

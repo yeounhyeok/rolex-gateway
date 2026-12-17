@@ -44,11 +44,11 @@ func TestLiveRender(t *testing.T) {
 
 func TestGroupPreview(t *testing.T) {
 	for _, x := range []string{"인증 token = abcdefg ...", "출력 /home/ubuntu/private here", "passwd: foo bar", "key sk-abcdefghijklmnopqrstuvw more"} {
-		if sharedPreview(x) != "" {
+		if sharedPreview(x, false) != "" || sharedPreview(x, true) != "" {
 			t.Fatal("credential or path in preview")
 		}
 	}
-	if got := sharedPreview("작업 도중 sk-abc"); got != "작업 도중" {
+	if got := sharedPreview("작업 도중 sk-abc", false); got != "작업 도중" || sharedPreview("작업 도중 sk-abc", true) != "" {
 		t.Fatal("unfinished token visible")
 	}
 	if labels := publicTools([]string{"🔧 Bash", "🔧 Bash: secret", "raw output"}); len(labels) != 1 || labels[0] != "🔧 Bash" {
@@ -58,8 +58,8 @@ func TestGroupPreview(t *testing.T) {
 
 func TestPreviewSchedule(t *testing.T) {
 	now := time.Now()
-	l := &gateway.Live{Started: now.Add(-liveHeartbeat)}
-	if got := liveProgress(l, nil, "", now); !strings.Contains(got, "작업 중 · 8s") {
+	l := gateway.LiveView{Started: now.Add(-liveHeartbeat)}
+	if got := liveProgress(l, now); !strings.Contains(got, "작업 중 · 총 8s") {
 		t.Fatal(got)
 	}
 	edits := liveEdits{}
@@ -77,5 +77,22 @@ func TestPreviewSchedule(t *testing.T) {
 	}
 	if n > 19 || n < 15 {
 		t.Fatal(n)
+	}
+}
+
+func TestPreviewCompletion(t *testing.T) {
+	now := time.Now()
+	for _, body := range []string{"확인한 뒤 채택하겠습니다.", "완료", "검증 중", "Finished without punctuation"} {
+		if got := sharedPreview(body, true); got != body {
+			t.Errorf("truncated %q", got)
+		}
+		if got := sharedPreview(body, false); got == body {
+			t.Errorf("premature %q", got)
+		}
+		v := gateway.LiveView{Text: body, Complete: true, Started: now.Add(-340 * time.Second), LastTool: now.Add(-48 * time.Second)}
+		got := liveProgress(v, now)
+		if !strings.HasPrefix(got, body+"\n\n") || strings.Contains(got, "▍") || !strings.Contains(got, "총 5m40s · 마지막 도구 호출 48s 전") {
+			t.Fatal(got)
+		}
 	}
 }

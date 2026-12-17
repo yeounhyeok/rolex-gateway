@@ -320,7 +320,7 @@ func relay() error {
 					return wire.SendWithKeys(ctx, d, menu.Keys)
 				}
 				if l := g.LiveFor(d.Seq); l != nil && d.Command == "" && d.Job == 0 {
-					tools, _, _, _ := l.View()
+					tools := l.View().Tools
 					if d.Scope.Access == "research-owner" {
 						tools = publicTools(tools)
 					}

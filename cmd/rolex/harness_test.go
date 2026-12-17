@@ -81,7 +81,7 @@ func testHarness(t *testing.T, research bool) {
 		if l == nil {
 			t.Fatal("missing turn")
 		}
-		tools, _, _, _ := l.View()
+		tools := l.View().Tools
 		t.Log("tools", tools)
 		raw, err := os.ReadFile(file)
 		if err != nil || string(raw) != "sample" || !strings.Contains(strings.Join(tools, " "), "Bash") {
@@ -118,7 +118,7 @@ func testHarness(t *testing.T, research bool) {
 		t.Fatal(e)
 	}
 	if l := g.LiveFor(2); l != nil {
-		tools, _, _, _ := l.View()
+		tools := l.View().Tools
 		for _, v := range tools {
 			if strings.Contains(v, "Web") {
 				t.Error("web lookup")

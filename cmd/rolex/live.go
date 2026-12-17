@@ -120,27 +120,37 @@ func (edits liveEdits) allow(chat int64, now time.Time) bool {
 const liveGap = time.Second
 const liveHeartbeat = 8 * time.Second
 
-func liveProgress(l *gateway.Live, tools []string, text string, now time.Time) string {
-	note := l.NoteText()
+func liveProgress(v gateway.LiveView, now time.Time) string {
 	var body string
 	switch {
-	case note != "":
-		body = note
-	case l.Compacting():
-		body = header(tools)
-		if strings.TrimSpace(text) != "" {
-			body = strings.TrimSuffix(renderLive(tools, text), " ▍") + "\n\n"
+	case v.Note != "":
+		body = v.Note
+	case v.Compacting:
+		body = header(v.Tools)
+		if strings.TrimSpace(v.Text) != "" {
+			body = strings.TrimSuffix(renderLive(v.Tools, v.Text), " ▍") + "\n\n"
 		}
 		body += "🧠 이전 대화 정리 중"
 	default:
-		body = renderLive(tools, text)
+		body = renderLive(v.Tools, v.Text)
+		if v.Complete {
+			body = strings.TrimSuffix(body, " ▍")
+		}
 	}
-	if elapsed := l.Elapsed(now); elapsed >= liveHeartbeat {
+	if elapsed := now.Sub(v.Started); elapsed >= liveHeartbeat {
 		label := "작업 중"
-		if note != "" {
+		if v.Note != "" {
 			label = "대기 중"
 		}
-		body += fmt.Sprintf("\n\n⏱ %s · %s", label, elapsed.Truncate(time.Second))
+		body += fmt.Sprintf("\n\n⏱ %s · 총 %s", label, elapsed.Truncate(time.Second))
+		if !v.LastTool.IsZero() && v.Note == "" {
+			ago := max(time.Duration(0), now.Sub(v.LastTool)).Truncate(time.Second)
+			if ago == 0 {
+				body += " · 방금 도구 호출"
+			} else {
+				body += fmt.Sprintf(" · 마지막 도구 호출 %s 전", ago)
+			}
+		}
 	}
 	return body
 }
@@ -162,10 +172,11 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 			g.LiveDrop(l.Seq)
 			continue
 		}
-		tools, text, version, done := l.View()
+		v := l.View()
+		version, done := v.Version, v.Done
 		if l.Scope.Access == "research-owner" {
-			tools = publicTools(tools)
-			text = sharedPreview(text)
+			v.Tools = publicTools(v.Tools)
+			v.Text = sharedPreview(v.Text, v.Complete)
 		}
 		switch {
 		case l.Msg == 0 && !done.IsZero():
@@ -173,7 +184,7 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 				g.LiveDrop(l.Seq)
 			}
 		case l.Msg == 0:
-			body := liveProgress(l, tools, text, now)
+			body := liveProgress(v, now)
 			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Body: body, ProgressID: 1})
 			if err != nil || id <= 0 {
 				fmt.Fprintln(os.Stderr, "relay live placeholder failed:", err)
@@ -190,7 +201,7 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 				g.LiveDrop(l.Seq)
 			}
 		case version != l.Shown && now.Sub(l.Edited) >= liveGap || now.Sub(l.Edited) >= liveHeartbeat:
-			body := liveProgress(l, tools, text, now)
+			body := liveProgress(v, now)
 			if body == l.LastBody {
 				l.Shown = version
 				continue
@@ -223,14 +234,22 @@ func publicTools(lines []string) []string {
 
 var hiddenPreview = regexp.MustCompile("(?i)(/home/|/root/|/tmp/|[~]/|[.]env|[.]ssh|password|passwd|secret|token|bearer|authorization|api[_ -]?key|비밀번호|인증키|개인키|-----BEGIN|[a-z0-9_=-]{24,}|```)")
 
-func sharedPreview(text string) string {
+var credentialFragment = regexp.MustCompile(`(?i)\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]+`)
+
+func sharedPreview(text string, complete bool) string {
 	// Hold an unfinished token across edits so partial credentials cannot flash.
 	if sensitiveReply.MatchString(text) || hiddenPreview.MatchString(text) {
 		return ""
 	}
-	i := strings.LastIndexAny(text, " \t\n。！？")
-	if i < 0 {
+	if !complete {
+		i := strings.LastIndexAny(text, " \t\n。！？")
+		if i < 0 {
+			return ""
+		}
+		text = text[:i]
+	}
+	if credentialFragment.MatchString(text) {
 		return ""
 	}
-	return text[:i]
+	return text
 }

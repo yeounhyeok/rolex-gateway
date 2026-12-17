@@ -329,6 +329,9 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 					}
 					if b.Type == "text" && !v.APIError {
 						started = true
+						if v.Message.Model != "<synthetic>" {
+							backend.TextComplete(ctx, b.Text)
+						}
 						if strings.TrimSpace(b.Text) != "" && v.Message.Model != "<synthetic>" {
 							answerModel = v.Message.Model
 						}

@@ -395,8 +395,11 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 					delta(backend.CompactEnd)
 				}
 			}
-			if p.Item.Type == "agentMessage" && p.Item.Phase != "commentary" {
-				answer = p.Item.Text
+			if p.Item.Type == "agentMessage" {
+				backend.TextComplete(ctx, p.Item.Text)
+				if p.Item.Phase != "commentary" {
+					answer = p.Item.Text
+				}
 			}
 		case "thread/tokenUsage/updated":
 			stats = p.TokenUsage

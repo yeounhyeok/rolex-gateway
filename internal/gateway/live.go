@@ -20,6 +20,8 @@ type Live struct {
 	Shown       int
 	LastBody    string
 	compacting  bool
+	complete    bool
+	lastTool    time.Time
 	mu          sync.Mutex
 	tools       []string
 	text        strings.Builder
@@ -30,12 +32,6 @@ type Live struct {
 	closed      string // final text for a turn that will never answer
 }
 
-// Note returns the queued notice, or "" once the turn started.
-func (l *Live) Elapsed(now time.Time) time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return now.Sub(l.Started)
-}
 func (l *Live) NoteText() string { l.mu.Lock(); defer l.mu.Unlock(); return l.Note }
 
 // ClosedText returns the final notice of a merged, stopped or interrupted turn.
@@ -48,13 +44,22 @@ func (l *Live) close(s string) {
 	}
 }
 
-func (l *Live) Compacting() bool {
+// Only release a completed message that matches the currently streamed text.
+// The provider's final text is never appended again or used as a tool label.
+func (l *Live) completeText(text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.compacting
+	if text != "" && !l.complete && strings.HasSuffix(l.text.String(), text) {
+		l.complete = true
+		l.gap = true
+		l.version++
+	}
 }
 
 func (l *Live) add(s string) {
+	if s == "" {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if s == backend.CompactStart || s == backend.CompactEnd {
@@ -68,12 +73,14 @@ func (l *Live) add(s string) {
 	// A real delta also retires the notice if a provider omitted its end event.
 	l.compacting = false
 	if line, ok := strings.CutPrefix(s, backend.ToolMark); ok {
+		l.lastTool = time.Now()
 		l.tools = append(l.tools, line)
 		if len(l.tools) > 40 {
 			l.tools = l.tools[len(l.tools)-40:]
 		}
 		l.gap = l.text.Len() > 0
 	} else {
+		l.complete = false
 		if l.gap {
 			l.text.WriteString("\n\n")
 			l.gap = false
@@ -88,11 +95,22 @@ func (l *Live) finish() {
 	l.mu.Unlock()
 }
 
-// View returns the tool lines, streamed text, version and completion time.
-func (l *Live) View() (tools []string, text string, version int, done time.Time) {
+// Copy text and its completion flag under one lock so a new, unfinished
+// token cannot be rendered with the previous message's completion flag.
+type LiveView struct {
+	Tools                   []string
+	Text, Note              string
+	Complete, Compacting    bool
+	Version                 int
+	Started, LastTool, Done time.Time
+}
+
+func (l *Live) View() LiveView {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]string(nil), l.tools...), l.text.String(), l.version, l.done
+	return LiveView{Tools: append([]string(nil), l.tools...), Text: l.text.String(), Note: l.Note,
+		Complete: l.complete, Compacting: l.compacting, Version: l.version,
+		Started: l.Started, LastTool: l.lastTool, Done: l.done}
 }
 
 // LiveTurns lists active or just-finished chat turns (empty unless EnableLive was used).

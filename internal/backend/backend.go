@@ -29,6 +29,20 @@ const (
 var ErrAccount = errors.New("native account not verified")
 var ErrProtocol = errors.New("unconfirmed native turn")
 
+// Provider completion events travel separately from untrusted streamed text.
+// A model cannot end the partial-word holdback by printing a marker.
+type textCompleteKey struct{}
+
+func WithTextComplete(ctx context.Context, fn func(string)) context.Context {
+	return context.WithValue(ctx, textCompleteKey{}, fn)
+}
+
+func TextComplete(ctx context.Context, text string) {
+	if fn, _ := ctx.Value(textCompleteKey{}).(func(string)); fn != nil && text != "" {
+		fn(text)
+	}
+}
+
 type localKey struct{}
 
 func WithLocalOnly(ctx context.Context, local bool) context.Context {
