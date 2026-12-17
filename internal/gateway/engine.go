@@ -25,6 +25,7 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
+	harness    *harness
 	Download   func(context.Context, string) ([]byte, error)
 	history    *privateHistory
 	local      *LocalTools
@@ -93,6 +94,9 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	}
 	if in.Command == "/status" && in.Text == "" && g.live != nil {
 		in.Reply = "ROLEX · Telegram 직접 수신 · 설정 모델 " + g.Model()
+	}
+	if in.Reply != "" && g.harness != nil {
+		in.Reply += "\n로컬 자료 검색 · 기존 대화, 스킬, 홈랩 문서"
 	}
 	if in.Command == "/model" {
 		g.modelReply(&in)
@@ -166,6 +170,10 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if g.prepare == nil && t.Command == "/skill" {
 		return g.db.Reject(t)
 	}
+	if !g.AudienceOK(ctx, t.Scope) {
+		return g.db.ForumUnavailable(t)
+	}
+	original := t.Text
 	if g.prepare != nil {
 		if err := g.prepare(&t); err != nil {
 			if errors.Is(err, claude.ErrAccount) && g.policy().Allows(t.Scope, priv) {
@@ -180,6 +188,10 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			}
 			return err
 		}
+	}
+	if g.harness != nil {
+		g.ground(ctx, &t, original)
+		ctx = claude.WithLocalOnly(ctx, t.LocalOnly)
 	}
 	if t.FileID != "" {
 		if g.Download == nil {
@@ -265,6 +277,9 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 	d, e := g.db.TakeDelivery()
 	if e != nil {
 		return e
+	}
+	if !g.AudienceOK(ctx, d.Scope) {
+		d.Body = "개인 포럼 참여자를 확인할 수 없어 답변을 보호했습니다. DM에서 다시 요청해 주세요."
 	}
 	if d.Command == "/history" && !g.renderHistory(ctx, &d) {
 		return g.db.CompleteDelivery(d, 0, true)

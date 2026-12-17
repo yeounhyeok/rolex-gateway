@@ -104,6 +104,11 @@ func (p Profile) Memory(s telegram.Scope, query string) ([]Item, error) {
 			break
 		}
 	}
+	for _, w := range Terms(query) {
+		if utf8.RuneCountInString(w) >= 3 {
+			keys[w] = true
+		}
+	}
 	if len(keys) == 0 {
 		return nil, nil
 	}

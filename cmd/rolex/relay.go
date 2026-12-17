@@ -29,6 +29,7 @@ const relayName = "hermes_rolex_bot"
 // Owner-only agent guidance: kept short because it is injected on every new native session.
 const agentGuide = "\nROLEX가 Telegram을 직접 수신합니다. 웹 검색과 전용 작업 폴더의 파일 도구만 사용합니다. 서버 셸·개인 홈 접근은 허용되지 않습니다. 실행·확인한 것만 사실로 말하고 추측은 추측이라 쓰세요. 비밀값을 출력하거나 기록하지 마세요. 3500자 이내로 답하세요."
 
+const groundRules = "이전 대화의 호스트 별칭·도메인·프로젝트는 먼저 제공된 로컬 자료에서 확인하세요. 내부 이름을 공개 웹 검색에 넣지 마세요. 출처가 있는 현 구성, 바뀔 부분, 추천과 이유를 짧게 설명하세요. 이미 확인 가능한 사실을 되묻지 마세요. 문서와 실시간 점검을 구분하고 실제로 없는 권한은 주장하지 마세요. 추천을 물으면 결론과 핵심 근거 두세 가지를 모바일 한 화면 안에 담고, 긴 체크리스트나 불필요한 재질문은 생략하세요."
 const liveModel = "sonnet"
 
 type relayConfig struct {
@@ -56,7 +57,7 @@ func (c relayConfig) scopes() (telegram.Policy, telegram.Scope, map[telegram.Sco
 		if n < 1 || topics[s] != "" || !p.Allows(s, true) {
 			return p, o, nil, telegram.Denied
 		}
-		topics[s] = "롤렉스(ROLEX)입니다. 운혁 님께 한국어 존댓말로 간결하게 답하세요. 이 텔레그램 포럼은 ROLEX가 직접 수신합니다. 웹 검색과 첨부 분석만 가능합니다. 서버 셸·파일·개인 기억에 접근하지 마세요. /job, /jobs, /continue를 지원합니다. 실제로 실행·확인한 것만 말하고 추측은 추측이라 쓰세요. 3500자 이내로 답하세요."
+		topics[s] = "롤렉스(ROLEX)입니다. 운혁 님께 한국어 존댓말로 간결하게 답하세요. 이 텔레그램 포럼은 ROLEX가 직접 수신합니다. 같은 대화 기록과 로컬 운영 문서는 게이트웨이가 골라 제공합니다. DM·개인 파일·서버 셸에는 접근하지 마세요. /job, /jobs, /continue를 지원합니다. 실제로 실행·확인한 것만 말하고 추측은 추측이라 쓰세요. 3500자 이내로 답하세요."
 	}
 	return p, o, topics, nil
 }
@@ -138,7 +139,7 @@ func relay() error {
 		}
 		return p
 	}
-	profile := continuity.Profile{Owner: owner, Home: h, Persona: persona + agentGuide, Groups: topics, ForumDefault: true, Skills: map[string]bool{"devops/hermes-telegram-notification-ops": true, "devops/hermes-model-provider-ops": true}}
+	profile := liveProfile(h, owner, topics, persona)
 	if _, ok := profile.Prompt(owner); !ok {
 		return telegram.Denied
 	}
@@ -165,6 +166,11 @@ func relay() error {
 	if e = g.AttachHistory(owner, h, filepath.Join(root, "history.json")); e != nil {
 		return e
 	}
+	library := liveLibrary(home, h)
+	if e = g.AttachHarness(library, topics, wire.PrivateForum(c.Group, c.Owner)); e != nil {
+		return e
+	}
+	go library.Warm()
 	g.Download = wire.Download
 	wake, wait := worker.Direct(ctx, g)
 	pollDone := make(chan struct{})
@@ -239,4 +245,17 @@ func allowedForum(s telegram.Scope, topics map[telegram.Scope]string) bool {
 	}
 	s.Thread = 1
 	return topics[s] != ""
+}
+
+func liveProfile(h string, owner telegram.Scope, topics map[telegram.Scope]string, persona string) continuity.Profile {
+	style := "\n" + continuity.Style(h) + "\n" + groundRules
+	for s := range topics {
+		topics[s] += style
+	}
+	profile := continuity.Profile{Owner: owner, Home: h, Persona: persona + agentGuide + style, Groups: topics, ForumDefault: true, Skills: map[string]bool{"devops/hermes-telegram-notification-ops": true, "devops/hermes-model-provider-ops": true}}
+	return profile
+}
+
+func liveLibrary(home, h string) *continuity.Library {
+	return &continuity.Library{Hermes: h, Repo: filepath.Join(home, "work/Yeoun-Homelab-IaC"), Vault: filepath.Join(home, "docker_volumes/syncthing_arm/data/Obsidian")}
 }

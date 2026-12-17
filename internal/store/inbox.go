@@ -32,6 +32,7 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	LocalOnly             bool
 	Seq, Job, Source      int64
 	Scope                 telegram.Scope
 	Text, Native, Command string

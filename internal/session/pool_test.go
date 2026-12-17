@@ -15,7 +15,11 @@ type held struct {
 }
 
 func (h held) Send(ctx context.Context, s string, d func(string)) (claude.Result, error) {
-	close(h.start)
+	select {
+	case <-h.start:
+	default:
+		close(h.start)
+	}
 	select {
 	case <-ctx.Done():
 		return claude.Result{}, ctx.Err()
@@ -66,5 +70,25 @@ func TestExclusiveAccountAndSwitch(t *testing.T) {
 	case <-h.closed:
 	default:
 		t.Fatal("old model kept")
+	}
+}
+func TestWarmProcessNeverCarriesWebToolsIntoLocalTurn(t *testing.T) {
+	p := New()
+	defer p.Close()
+	var starts int
+	for _, local := range []bool{false, true, true, false} {
+		ctx := claude.WithLocalOnly(context.Background(), local)
+		_, e := p.Turn(ctx, "one", "seat", func() (Stream, error) {
+			starts++
+			h := held{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			close(h.finish)
+			return h, nil
+		}, "", nil, func() error { return nil })
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if starts != 3 {
+		t.Fatal(starts)
 	}
 }

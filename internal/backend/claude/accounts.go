@@ -176,6 +176,7 @@ func (p Pair) open(ctx context.Context, id Identity, model, prompt, native strin
 				return nil, ErrAccount
 			}
 			c.Forum = forum
+			c.LocalOnly = LocalOnly(ctx)
 			c.Prompt = prompt
 			c.Model = model
 			if ownerTools {

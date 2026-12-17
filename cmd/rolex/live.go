@@ -78,7 +78,7 @@ func renderLive(tools []string, text string) string {
 func liveStep(ctx context.Context, g *gateway.Engine, wire *tgwire.Client, db *store.Store, owner telegram.Scope, topics map[telegram.Scope]string) {
 	now := time.Now()
 	for _, l := range g.LiveTurns() {
-		if l.Scope != owner && !allowedForum(l.Scope, topics) {
+		if l.Scope != owner && (!allowedForum(l.Scope, topics) || !g.AudienceOK(ctx, l.Scope)) {
 			g.LiveDrop(l.Seq)
 			continue
 		}

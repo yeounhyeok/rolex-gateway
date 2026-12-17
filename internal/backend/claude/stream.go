@@ -29,7 +29,7 @@ type Result struct {
 }
 type Config struct {
 	Binary, Home, Dir, Prompt, Model string
-	Forum                            bool
+	Forum, LocalOnly                 bool
 }
 type Client struct {
 	id                      string
@@ -39,7 +39,7 @@ type Client struct {
 	scan                    *bufio.Scanner
 	once                    sync.Once
 	ownerTools, initialized bool
-	agent, forum            bool
+	agent, forum, localOnly bool
 	lease                   *os.File
 }
 
@@ -80,6 +80,7 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 		if c.Forum {
 			permitted = forumTools
 		}
+		permitted = selectTools(permitted, c.LocalOnly)
 		list := strings.Join(permitted, ",")
 		args[2] = "60"
 		for i := range args {
@@ -87,7 +88,10 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 				args[i+1] = list
 			}
 		}
-		args = append(args, "--permission-mode", "dontAsk", "--allowedTools", list)
+		args = append(args, "--permission-mode", "dontAsk")
+		if list != "" {
+			args = append(args, "--allowedTools", list)
+		}
 		var err error
 		lease, err = os.OpenFile(filepath.Join(c.Home, "worker.lease"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
@@ -128,7 +132,7 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 	s.Buffer(make([]byte, 8192), 4<<20)
 	held := lease
 	lease = nil
-	return &Client{lease: held, forum: c.Forum, ownerTools: ownerTools, agent: agent, id: id, cmd: cmd, input: in, output: out, scan: s}, nil
+	return &Client{lease: held, forum: c.Forum, localOnly: c.LocalOnly, ownerTools: ownerTools, agent: agent, id: id, cmd: cmd, input: in, output: out, scan: s}, nil
 }
 func (c *Client) Close() {
 	c.once.Do(func() {
@@ -178,7 +182,7 @@ func describe(name string, _ map[string]any) string {
 func validAgentTools(tools []string) bool { return validSet(tools, agentTools) }
 func validSet(tools, allowed []string) bool {
 	if len(tools) == 0 {
-		return false
+		return len(allowed) == 0
 	}
 	ok := map[string]bool{}
 	for _, t := range allowed {
@@ -239,7 +243,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 				if c.forum {
 					allowed = forumTools
 				}
-				if c.agent && (!validSet(v.Tools, allowed) || v.ID != c.id) || !c.agent && !validTools(c.ownerTools, v.Tools) || len(v.Servers) != 0 || (c.ownerTools && v.ID != c.id) {
+				if c.agent && (!validSet(v.Tools, selectTools(allowed, c.localOnly)) || v.ID != c.id) || !c.agent && !validTools(c.ownerTools, v.Tools) || len(v.Servers) != 0 || (c.ownerTools && v.ID != c.id) {
 					return zero, ErrProtocol
 				}
 				c.initialized = true
@@ -301,4 +305,23 @@ func classifyRefusal(s string) error {
 		return ErrLimit
 	}
 	return nil
+}
+
+type localKey struct{}
+
+func WithLocalOnly(ctx context.Context, local bool) context.Context {
+	return context.WithValue(ctx, localKey{}, local)
+}
+func LocalOnly(ctx context.Context) bool { v, _ := ctx.Value(localKey{}).(bool); return v }
+func selectTools(available []string, local bool) []string {
+	if !local {
+		return available
+	}
+	var tools []string
+	for _, t := range available {
+		if t != "WebSearch" && t != "WebFetch" && t != "TodoWrite" {
+			tools = append(tools, t)
+		}
+	}
+	return tools
 }

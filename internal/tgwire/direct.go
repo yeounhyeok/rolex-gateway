@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"rolex/internal/telegram"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -112,4 +113,33 @@ func (c *Client) Download(ctx context.Context, id string) ([]byte, error) {
 		return nil, errResponse
 	}
 	return b, nil
+}
+
+// Verify that the private forum still consists of the bot and its owner.
+// Shared research traffic takes a separate route before this check.
+func (c *Client) PrivateForum(group, owner int64) func(context.Context) bool {
+	var mu sync.Mutex
+	var until time.Time
+	return func(ctx context.Context) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Now().Before(until) {
+			return true
+		}
+		sub, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		var count int
+		var user struct {
+			Status string
+			User   struct{ ID int64 }
+		}
+		if c.post(sub, "getChatMemberCount", map[string]int64{"chat_id": group}, &count) != nil || count != 2 {
+			return false
+		}
+		if c.post(sub, "getChatMember", map[string]int64{"chat_id": group, "user_id": owner}, &user) != nil || user.User.ID != owner || user.Status != "creator" && user.Status != "administrator" && user.Status != "member" {
+			return false
+		}
+		until = time.Now().Add(12 * time.Second)
+		return true
+	}
 }

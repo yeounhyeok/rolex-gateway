@@ -37,7 +37,7 @@ func NewDualAgent(db *store.Store, policy func() telegram.Policy, profile contin
 		if self != nil {
 			m = self.Model()
 		}
-		return pair.OpenAgent(context.Background(), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
+		return pair.OpenAgent(claude.WithLocalOnly(context.Background(), t.LocalOnly), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
 	})
 	if e == nil {
 		self = g

@@ -60,3 +60,21 @@ python3 -B deploy/menus.py --restore
 ```
 
 기존 Hermes 단독 수신과 이전 Rolex 중계를 복구합니다. 최신 DB를 백업으로 덮어쓰지 않습니다. 복구 뒤 다시 직접 수신으로 전환할 때는 `-e force_deploy=true`와 `python3 -B deploy/menus.py --install`을 사용합니다.
+
+## 하네스 연결과 자료 경계 (12월 17일 수정)
+
+개인 대화는 ROLEX의 Go 실행기와 Claude Code를 계속 사용합니다. Hermes의 에이전트 루프, 전체 도구 레지스트리, 훅을 구동하지 않습니다. 다음 연결은 읽기 전용입니다.
+
+- 시작 시 기존 SOUL.md의 말투 부분을 가져옵니다. DM의 USER.md와 MEMORY.md 검색에는 조사 분리도 적용합니다. 이 두 파일은 포럼에 전달하지 않습니다.
+- 일반 대화는 기존 Hermes 매핑과 세션 색인, DB의 라우팅, 소유자, 채팅, 토픽이 일치할 때만 그 안의 확정된 답변에서 관련 구절을 최대 세 개 가져옵니다. 최근 활성 답변 32건이 검색 대상입니다. 사용자 원문, 도구 로그, 압축 요약과 숨긴 메시지는 제외합니다. /new 후에는 해당 대화의 자동 Hermes 이력 조회를 중지합니다. 별도 작업에는 자동 이력 조회를 적용하지 않습니다.
+- 로컬 자료는 홈랩 IaC의 README와 docs 내 마크다운, compose 디렉터리 배치, Obsidian 홈서버 퀵레퍼런스와 노드 사양 두 문서, 설치된 Hermes 스킬 중 형식과 크기가 맞는 본문입니다. 5분간 메모리에 보관하고 다음 조회 시 갱신합니다. 전체 볼트와 자격 증명 파일은 검색하지 않습니다. 검색은 키워드와 경로 기반이므로 모든 표현을 인식하지는 못합니다. 스킬의 문구를 참고하는 것과 스킬을 실행할 권한은 별개입니다.
+- 홈랩 배치가 일치하는 질문은 사용자가 웹 검색을 명시한 경우를 제외하고 WebSearch와 WebFetch를 빼고 실행합니다. 같은 세션에서 도구 구성이 달라지면 기존 CLI를 닫고 같은 대화 ID로 재개합니다. 모델 자체에는 선별한 로컬 자료가 전송됩니다.
+- 개인 포럼은 Telegram 참여자가 2명이고 등록 소유자가 참여 중인지 확인합니다. 정상 판정은 최대 12초간 재사용합니다. 조건을 확인할 수 없으면 답변을 보호하고 DM 이용을 안내합니다. 공동연구 포럼은 별개입니다.
+- 진단 로그에 context_sources, history, local_only가 남습니다. 검색된 내용과 질문 원문은 진단 로그에 찍지 않습니다. 서버 실측을 자동 수행하지 않습니다.
+
+설치 자료 점검과 실제 모델 검증은 다음 명령으로 분리했습니다. 두 번째 명령만 모델 사용량이 발생하며, 임시 DB에서 가상 메시지를 처리합니다. 실제 Telegram 참여자 정보를 확인하며 채팅에는 발송하지 않습니다.
+
+```bash
+ROLEX_LIBRARY_TEST=yes go test -count=1 -run TestInstalled ./internal/legacy ./internal/continuity
+ROLEX_HARNESS_TEST=yes go test -count=1 -run TestHarnessQuestion ./cmd/rolex
+```

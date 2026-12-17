@@ -14,12 +14,13 @@ type Stream interface {
 }
 type Open func() (Stream, error)
 type slot struct {
-	client  Stream
-	account string
-	retire  bool
-	busy    bool
-	timer   *time.Timer
-	last    time.Time
+	localOnly bool
+	client    Stream
+	account   string
+	retire    bool
+	busy      bool
+	timer     *time.Timer
+	last      time.Time
 }
 type Pool struct {
 	mu      sync.Mutex
@@ -51,6 +52,10 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 			return nil, context.Canceled
 		}
 		s := p.items[key]
+		if s != nil && !s.busy && s.localOnly != claude.LocalOnly(ctx) {
+			p.drop(key)
+			s = nil
+		}
 		if account != "" && s == nil {
 			// A refresh and native session state are shared by all turns on this
 			// login. Retire its previous idle session, or wait for it to finish.
@@ -96,7 +101,7 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 				p.mu.Unlock()
 				return nil, e
 			}
-			s = &slot{client: c, account: account}
+			s = &slot{client: c, account: account, localOnly: claude.LocalOnly(ctx)}
 			p.items[key] = s
 		}
 		if s != nil && !s.busy {

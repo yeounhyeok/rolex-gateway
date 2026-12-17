@@ -72,3 +72,25 @@ func (s *Store) ProviderRefused(t Turn, limit bool) error {
 func (s *Store) MediaFailure(t Turn) error {
 	return s.reject(t, "첨부파일을 가져오거나 형식을 확인하지 못했습니다. 5MiB 이하 사진, PDF 또는 텍스트 파일로 다시 보내 주세요.")
 }
+
+func (s *Store) ForumUnavailable(t Turn) error {
+	return s.reject(t, "개인 포럼의 참여자를 확인할 수 없어 요청을 보류했습니다. DM에서 다시 요청해 주세요.")
+}
+
+// Recall terms stay in process. Never splice an earlier instruction into a new turn.
+func (s *Store) PreviousQuestion(t Turn) string {
+	if t.Job != 0 || t.Command != "" {
+		return ""
+	}
+	var q string
+	e := s.db.QueryRow(`SELECT CASE WHEN cmd='' AND state='done' AND length(body)<=1000 THEN body ELSE '' END
+ FROM inbox WHERE scope=? AND seq<? AND job=0 AND cmd IN ('','/new','/stop') AND created>=unixepoch()-3600 ORDER BY seq DESC LIMIT 1`, t.Scope.Key(), t.Seq).Scan(&q)
+	if e != nil {
+		return ""
+	}
+	return q
+}
+func (s *Store) CanRecall(t Turn) bool {
+	var reset bool
+	return t.Job == 0 && s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE scope=? AND seq<? AND cmd='/new' AND state='done')", t.Scope.Key(), t.Seq).Scan(&reset) == nil && !reset
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -33,5 +34,22 @@ func TestDirectCommitBoundary(t *testing.T) {
 	}
 	if c.PollDirect(bounded(t), ingest) != fail || c.PollDirect(bounded(t), ingest) != nil || calls != 3 || c.offset != 11 {
 		t.Fatal("failed handoff")
+	}
+}
+func TestForumMembership(t *testing.T) {
+	for _, cse := range []struct {
+		n, id    int
+		expected bool
+	}{{2, 42, true}, {2, 44, false}, {3, 42, false}} {
+		c := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/getChatMemberCount") {
+				fmt.Fprintf(w, `{"ok":true,"result":%d}`, cse.n)
+				return
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"status":"creator","user":{"id":%d}}}`, cse.id)
+		})
+		if c.PrivateForum(-1, 42)(bounded(t)) != cse.expected {
+			t.Fatal("unexpected audience")
+		}
 	}
 }
