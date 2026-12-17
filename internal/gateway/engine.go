@@ -294,12 +294,15 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 	}
 	prepared := time.Now()
+	toolCount := 0
 	firstMS := int64(-1)
 	cold := false
 	if delta != nil {
 		emit := delta
 		delta = func(piece string) {
-			if firstMS < 0 && !strings.HasPrefix(piece, backend.ToolMark) && strings.TrimSpace(piece) != "" {
+			if strings.HasPrefix(piece, backend.ToolMark) {
+				toolCount++
+			} else if firstMS < 0 && strings.TrimSpace(piece) != "" {
 				firstMS = time.Since(claimed).Milliseconds()
 			}
 			emit(piece)
@@ -369,7 +372,13 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if confirmed && g.routing {
 		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
 	}
+	elapsed := time.Since(prepared).Milliseconds()
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
+	if e == nil && t.Plan.Kind != "" && (t.Backend != "codex" || result.Model == t.Model || !confirmed) {
+		if err := g.db.RecordPlan(t, t.Plan, result.Usage, confirmed, elapsed, toolCount); err != nil {
+			fmt.Fprintln(os.Stderr, "plan measurement unavailable")
+		}
+	}
 	if e != nil || !confirmed {
 		g.pool.Discard(t.PoolKey())
 	}

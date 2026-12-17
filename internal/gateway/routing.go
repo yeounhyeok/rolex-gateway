@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"rolex/internal/backend/codex"
 	"rolex/internal/telegram"
 	"slices"
@@ -34,6 +35,10 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 	}
 	if in.Command == "/status" {
 		in.Reply = label + " · Telegram 직접 수신"
+		if g.yolo {
+			total, focused := g.db.PlanCounts(in.Scope, active, m)
+			in.Reply += fmt.Sprintf("\n최근 30일 최적화 비교 %d건 · 집중 방식 %d건", total, focused)
+		}
 		return nil
 	}
 	if arg == "" {

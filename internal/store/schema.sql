@@ -47,3 +47,12 @@ CREATE TABLE IF NOT EXISTS topic_lines(
  speaker TEXT NOT NULL,body TEXT NOT NULL,reply INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(chat,thread,mid)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS topic_expiry ON topic_lines(stamp);
+
+-- Small, content-free observations. The scope and delivery state live on the original turn.
+CREATE TABLE IF NOT EXISTS plan_samples(
+ seq INTEGER PRIMARY KEY REFERENCES inbox(seq) ON DELETE CASCADE,
+ backend TEXT NOT NULL, model TEXT NOT NULL, resumed INTEGER NOT NULL,
+ kind TEXT NOT NULL, focused INTEGER NOT NULL, fresh INTEGER NOT NULL,
+ cached INTEGER NOT NULL, generated INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL,
+ tools INTEGER NOT NULL, corrected INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS plan_recent ON plan_samples(backend,model,resumed,kind,seq);

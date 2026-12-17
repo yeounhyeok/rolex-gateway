@@ -123,9 +123,6 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 		}
 	}
 	g.setWebMode(t, query, result.Local || len(notes) > 0)
-	if len(result.Terms) == 0 && !result.Local && len(notes) == 0 {
-		return
-	}
 	history := "none"
 	recall := false
 	for _, word := range []string{"이전", "기억", "지난", "대화", "아까", "저번", "전에", "기존", "방금", "이어서", "다시", "그거", "계속"} {
@@ -158,7 +155,7 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	}
 
 	// Previous tasks and current jobs must not share implicit history.
-	if (recall || len(result.Hits) == 0 && !t.Resume) && g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
+	if len(result.Terms) > 0 && (recall || len(result.Hits) == 0 && !t.Resume) && g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
 		terms := make([]string, 0, 5)
 		for _, w := range result.Terms {
 			if len(w) >= 3 {
@@ -204,12 +201,29 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 		if seen, err := g.db.Supplied(*t, name, digest); err == nil && seen {
 			continue
 		}
+		hits = append(hits, hit)
+		size += n
+	}
+	// Plan only after excluding unchanged evidence. Track the exact excerpt
+	// actually sent, so a focused preview never hides a later full lookup.
+	result.Hits = hits
+	g.plan(t, query, &result)
+	size = 0
+	hits = nil
+	for i, hit := range result.Hits {
+		name := "ref:" + hit.Kind + ":" + hit.Name
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(hit.Text)))
+		if t.Plan.Focused && t.Plan.Kind == "note-lookup" && i > 0 {
+			if seen, err := g.db.Supplied(*t, name, digest); err == nil && seen {
+				continue
+			}
+		}
 		if t.Supplied == nil {
 			t.Supplied = map[string]string{}
 		}
 		t.Supplied[name] = digest
 		hits = append(hits, hit)
-		size += n
+		size += utf8.RuneCountInString(hit.Text)
 	}
 	result.Hits = hits
 	fmt.Fprintf(os.Stderr, "seq=%d context_sources=%d ref_chars=%d history=%s local_only=%t\n", t.Seq, len(hits), size, history, t.LocalOnly)

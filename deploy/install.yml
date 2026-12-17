@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 3f719873ce5cbfa58c3f6a5ddcc29b982123b5aca6191bbdcb0ed6393f62cfe2
+    digest: b74334f048a120e53e940e54feecfa3ea644c082abbc4ef306995033210f45f7
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -18,6 +18,19 @@
         path: /home/ubuntu/.rolex/direct
         checksum_algorithm: sha256
       register: live
+    - name: Prepare the ROLEX Linux inspection skill
+      ansible.builtin.file:
+        path: /home/ubuntu/.rolex/skills/devops/rolex-probe
+        state: directory
+        mode: '0700'
+    - name: Install fixed read-only checks before loading the native skill catalog
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/{{ item.src }}"
+        dest: "/home/ubuntu/.rolex/skills/devops/rolex-probe/{{ item.dest }}"
+        mode: '0600'
+      loop:
+        - {src: rolex_probe.py, dest: probe.py}
+        - {src: rolex_probe.md, dest: SKILL.md}
     - name: Switch a single consumer after the preflight and queue drain
       ansible.builtin.command:
         argv: [/usr/bin/python3, -B, "{{ repo }}/deploy/activate.py", --install, "{{ digest }}"]

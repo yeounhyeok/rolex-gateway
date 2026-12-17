@@ -32,6 +32,7 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	Plan                   Plan
 	ModelLabel             string
 	Failure                string
 	Compacted              bool
