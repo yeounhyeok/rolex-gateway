@@ -134,3 +134,26 @@ func TestCodexTurnDelta(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectTurnCountersAndLegacyFallback(t *testing.T) {
+	db, err := Open(t.TempDir() + "/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v := Turn{Seq: 2, Backend: "codex", Native: "thread", Resume: true}
+	stats := []byte(`{"total":{"inputTokens":8629248},"turn":{"inputTokens":2835148,"cachedInputTokens":2724675,"outputTokens":20798}}`)
+	if u, ok := db.turnUsage(v, stats); !ok || u.Input != 110473 || u.Output != 20798 {
+		t.Fatal(u, ok)
+	}
+	_, err = db.db.Exec(`INSERT INTO bindings(scope,job,native) VALUES('s',0,'thread');
+ INSERT INTO inbox(seq,bot,uid,scope,cmd,body,src,state) VALUES(1,'bot',1,'s','','test',10,'done');
+ INSERT INTO confirmed_turns VALUES(1,'thread','codex');
+ INSERT INTO usage VALUES(1,'{"total":{"inputTokens":2000,"cachedInputTokens":1800,"outputTokens":200},"turn":{},"rpcTotal":{"inputTokens":1000,"cachedInputTokens":900,"outputTokens":100}}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, ok := db.turnUsage(v, []byte(`{"total":{"inputTokens":1300,"cachedInputTokens":1050,"outputTokens":140}}`)); !ok || u.Input != 150 || u.Output != 40 {
+		t.Fatal(u, ok)
+	}
+}

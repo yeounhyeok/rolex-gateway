@@ -90,13 +90,14 @@ func (s *Store) CorrectPrevious(t Turn) error {
 }
 
 func codexTotals(stats []byte) (NativeUsage, bool) {
-	var v struct {
-		Total struct{ InputTokens, CachedInputTokens, OutputTokens *int64 }
-	}
-	if json.Unmarshal(stats, &v) != nil {
+	return codexCounter(stats, "total")
+}
+func codexCounter(stats []byte, field string) (NativeUsage, bool) {
+	var raw map[string]json.RawMessage
+	var t struct{ InputTokens, CachedInputTokens, OutputTokens *int64 }
+	if json.Unmarshal(stats, &raw) != nil || json.Unmarshal(raw[field], &t) != nil {
 		return NativeUsage{}, false
 	}
-	t := v.Total
 	for _, n := range []*int64{t.InputTokens, t.CachedInputTokens, t.OutputTokens} {
 		if n == nil || *n < 0 || *n > 1<<50 {
 			return NativeUsage{}, false
@@ -118,6 +119,16 @@ func (s *Store) turnUsage(t Turn, stats []byte) (NativeUsage, bool) {
 	if t.Backend != "codex" {
 		return NativeUsage{}, false
 	}
+	// Prefer verified per-turn usage, including compaction. Never subtract
+	// native totals from a previous RPC total or vice versa.
+	var native struct{ Turn, RpcTotal json.RawMessage }
+	if json.Unmarshal(stats, &native) != nil {
+		return NativeUsage{}, false
+	}
+	if len(native.Turn) > 0 {
+		v, ok := codexCounter(stats, "turn")
+		return v, ok && v.Output > 0 && v.Input+v.Read > 0
+	}
 	v, ok := codexTotals(stats)
 	if !ok {
 		return NativeUsage{}, false
@@ -128,7 +139,15 @@ func (s *Store) turnUsage(t Turn, stats []byte) (NativeUsage, bool) {
    WHERE c.native=? AND c.backend='codex' AND c.seq<? ORDER BY c.seq DESC LIMIT 1`, t.Native, t.Seq).Scan(&prev) != nil {
 			return NativeUsage{}, false
 		}
-		p, ok := codexTotals(prev)
+		var old struct{ Turn, RpcTotal json.RawMessage }
+		if json.Unmarshal(prev, &old) != nil {
+			return NativeUsage{}, false
+		}
+		field := "total"
+		if len(old.Turn) > 0 {
+			field = "rpcTotal"
+		}
+		p, ok := codexCounter(prev, field)
 		if !ok {
 			return NativeUsage{}, false
 		}

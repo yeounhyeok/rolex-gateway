@@ -183,6 +183,7 @@ type Stream struct {
 	Model, Prompt, Thread, Effort string
 	Bind                          func(string) error
 	c                             *client
+	path                          string
 }
 
 func (s *Stream) Close() {
@@ -245,7 +246,7 @@ func (s *Stream) open(ctx context.Context) error {
 		params["excludeTurns"] = true
 	}
 	var reply struct {
-		Thread                     struct{ ID string }
+		Thread                     struct{ ID, Path string }
 		Model, Cwd, ApprovalPolicy string
 		Sandbox                    struct{ Type string }
 	}
@@ -255,6 +256,7 @@ func (s *Stream) open(ctx context.Context) error {
 	if !idPattern.MatchString(reply.Thread.ID) || reply.Model != s.Model || reply.Cwd != s.Config.Dir || reply.ApprovalPolicy != "never" || reply.Sandbox.Type != "dangerFullAccess" {
 		return backend.ErrProtocol
 	}
+	s.path = reply.Thread.Path
 	if s.Thread != "" && s.Thread != reply.Thread.ID {
 		return backend.ErrProtocol
 	}
@@ -363,7 +365,7 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			if p.Turn.Status != "completed" || strings.TrimSpace(answer) == "" {
 				return zero, backend.ErrProtocol
 			}
-			return backend.Result{Text: answer, Model: model, Usage: stats, Compacted: compacted}, ctx.Err()
+			return backend.Result{Text: answer, Model: model, Usage: s.metered(ctx, start.Turn.ID, stats), Compacted: compacted}, ctx.Err()
 		}
 		if p.TurnID != start.Turn.ID {
 			continue
