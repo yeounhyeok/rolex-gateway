@@ -24,6 +24,8 @@ class TopicReader(unittest.TestCase):
         self.assertEqual(read(self.db,-2,1,first[0]['id'],'')[-1]['id'],60)
         self.assertEqual(read(self.db,-2,1,None,'LINE 55')[0]['id'],55)
         self.assertFalse(read(self.db,-2,1,None,'unrelated'))
+        self.assertEqual([x['id'] for x in read(self.db,-2,1,None,'',22)],[22])
+        self.assertFalse(read(self.db,-2,1,None,'',101))
         with self.assertRaises(SystemExit):
             read(self.db,-3,1,None,'')
         self.db.execute("UPDATE inbox SET state='done'")

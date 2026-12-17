@@ -54,7 +54,6 @@ func (g *Engine) AudienceOK(ctx context.Context, s telegram.Scope) bool {
 
 // Short continuations should not rebuild the native tool catalog. Keep
 // explicit searches and unrelated questions independent of the previous mode.
-var recallTopic = regexp.MustCompile(`(?i)대화|발언|앞선|앞에서|저번|지난|이전|아까|논의|요약|메시지|히스토리|history|earlier|discuss`)
 var followLocal = regexp.MustCompile(`(?i)^(?:[ㅋㅎㅇㄱㄴ]+|ok|yes|no|go|continue|retry|stop|응|네|그래|아니|그거|그럼|이거|지금|그대로|아까|그렇게|확인|체크|진행|시작|중지|중단|멈춰|됐어|됐나|어때|왜|해줘|해봐|해|좀|봐|해줄래|알려줘|켜|꺼|켜줘|꺼줘|[[:punct:] ？…])+\z`)
 var localOperation = regexp.MustCompile(`상태|서버|ssh|docker|systemctl|재시작|재부팅|전원|종료|다시|먹통`)
 var externalTopic = regexp.MustCompile(`검색|인터넷|외부|https?://|웹|뉴스|시세|날씨|가격|출처|공식|최신|논문|search|look up`)

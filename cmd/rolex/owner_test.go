@@ -374,7 +374,7 @@ func TestInstalledSkillInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := liveProfile(h, o, topics, "ROLEX")
-	n := 0
+	n, fullChars, previewChars := 0, 0, 0
 	for sc := range topics {
 		if sc.Sender != 44 {
 			continue
@@ -384,9 +384,17 @@ func TestInstalledSkillInventory(t *testing.T) {
 			if e != nil || len(item.Body) == 0 {
 				t.Errorf("invalid skill %s", k)
 			}
+			preview, _, err := p.SkillContext(sc, k+"\n설치 상태 확인 및 오류 원인 분석")
+			exact, _, eFull := p.SkillContext(sc, k+"::*\ntest")
+			if err != nil || eFull != nil || exact.Body != item.Body || preview.Body == "" {
+				t.Fatalf("skill selection failed: %s", k)
+			}
+			fullChars += len([]rune(item.Body))
+			previewChars += len([]rune(preview.Body))
 			n++
 		}
 	}
+	t.Logf("inventory benchmark original=%d selected=%d", fullChars, previewChars)
 	if n < 175 {
 		t.Fatal(n)
 	}

@@ -295,7 +295,9 @@ func (l *Library) Lookup(query string) Context {
 		if h.Kind == "배치" || h.Kind == "IaC" && r.n >= 9 || h.Kind == "Obsidian" && r.n >= 10 {
 			out.Local = true
 		}
-		if h.Kind == "스킬" || h.Kind == "Obsidian" {
+		if h.Kind == "스킬" {
+			h.Text = cut(h.Text, 480)
+		} else if h.Kind == "Obsidian" {
 			h.Text = cut(h.Text, chars)
 		}
 		out.Hits = append(out.Hits, h)

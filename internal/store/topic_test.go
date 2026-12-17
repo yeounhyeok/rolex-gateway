@@ -51,3 +51,61 @@ func TestObservedTopic(t *testing.T) {
 		t.Fatal("passive message became a request")
 	}
 }
+
+func TestTopicBudgetAndReuse(t *testing.T) {
+	if TopicRecall("대화 잘 돼?") || TopicRecall("문서 요약") || !TopicRecall("지난 토픽 대화 전체 요약") {
+		t.Fatal("recall trigger")
+	}
+	db, err := Open(t.TempDir() + "/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	turn := Turn{Scope: telegram.Scope{Chat: -20, Kind: "topic", Thread: 8, Access: "research-owner"}, Native: "active", Backend: "claude", Seq: 8, Source: 101}
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	now := time.Now().Unix()
+	for i := int64(1); i <= 100; i++ {
+		body := fmt.Sprintf("line %d ", i) + strings.Repeat("한글", 900)
+		if i == 6 {
+			body += " orchid-key evidence"
+		}
+		must(db.Observe(-20, 8, i, now, 0, "someone", body))
+	}
+	first, e := db.TopicContext(&turn, []string{"orchid-key"}, false)
+	must(e)
+	if len(turn.Supplied) != 6 || len([]rune(first)) > 3000 || !strings.Contains(first, "orchid-key evidence") || strings.Contains(first, "line 95 ") {
+		t.Fatal("budget or match")
+	}
+	_, e = db.db.Exec("INSERT INTO bindings(scope,job,native,opened) values(?,0,?,1)", turn.Scope.Key(), turn.Native)
+	must(e)
+	for name, digest := range turn.Supplied {
+		_, e = db.db.Exec("INSERT INTO supplied VALUES(?,?,?)", turn.Native, name, digest)
+		must(e)
+	}
+	turn.Supplied = nil
+	turn.Resume = true
+	again, e := db.TopicContext(&turn, []string{"orchid-key"}, false)
+	must(e)
+	if again != "" {
+		t.Fatal("repeated identical excerpts")
+	}
+	must(db.Observe(-20, 8, 98, now, 0, "someone", "edited"))
+	must(db.Observe(-20, 8, 101, now, 100, "requester", "question"))
+	again, e = db.TopicContext(&turn, nil, false)
+	must(e)
+	if !strings.Contains(again, "edited") || !strings.Contains(again, "line 100 ") || len(turn.Supplied) != 2 {
+		t.Fatal("missed edit/reply or dedup failure")
+	}
+	turn.Backend = "codex"
+	turn.Supplied = nil
+	_, e = db.TopicContext(&turn, nil, false)
+	must(e)
+	if len(turn.Supplied) != 5 {
+		t.Fatal("dedup crossed backends")
+	}
+}

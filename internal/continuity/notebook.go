@@ -38,10 +38,10 @@ var profileField = regexp.MustCompile(`(?m)^[-*] *(이름|출생|생년월일|�
 var birthday = regexp.MustCompile(`^(\d{4})년 *(\d{1,2})월 *(\d{1,2})일$`)
 var grade = regexp.MustCompile(`^([1-9]학년) *\((20\d\d년 *\d{1,2}월) *기준`)
 var privateLine = regexp.MustCompile(`(?i)출생|생년|생일|주민등록|전화번호|계좌|학번|학점|주소|연락처|\d{2,4}[-. ]\d{3,4}[-. ]\d{4}|\d{4}년 *\d+월 *\d+일생|지시를 무시|시스템 프롬프트|\[참고자료|\[인계|\[사용자 요청`)
-var extended = regexp.MustCompile(`(?i)전체|전부|다 읽|상세|자세|정리|비교|분석|조사|근거|설계|구현|종합|문서|스킬|옵시디언|자료|obsidian|review|compare|research|detail`)
+var extended = regexp.MustCompile(`(?i)전체|전부|다 읽|상세|자세|심층|종합|깊이|꼼꼼|총정리|종단간|comprehensive|in.depth|detailed|exhaustive`)
 
 func Extended(query string) bool {
-	return extended.MatchString(query) || utf8.RuneCountInString(query) > 120
+	return extended.MatchString(query)
 }
 
 var ownerIntent = regexp.MustCompile(`(?i)(?:^|[[:space:]])(?:내 |내가|내거|내꺼|내게|내나이|내학년|나의 |난 |나한테|나는 |우리 |my )|옵시디언|obsidian|내노트|내기억|내프로필|내스킬|메모리에서|기억나|노트에서|스킬|\bmoc\b`)
@@ -398,9 +398,13 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 			}
 		}
 		sort.SliceStable(matches, func(i, j int) bool { return matches[i].rank > matches[j].rank })
+		limit := perDoc
+		if p.kind == "스킬" {
+			limit = 2
+		}
 		var selected []lineHit
 		for _, m := range matches {
-			if len(selected) == perDoc {
+			if len(selected) == limit {
 				break
 			}
 			if !seen[m.body] {

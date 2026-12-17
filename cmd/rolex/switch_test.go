@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"rolex/internal/backend/claude"
@@ -177,6 +179,20 @@ func TestPeerNative(t *testing.T) {
 			}
 			send(tag+" From this topic only, what fruit did Alice mention, and what color did LabBot name? Reply only in English as fruit-color with a hyphen. No tools.", "persimmon-saffron", false)
 			t.Log("verified same-topic human and bot quotes via mention, bot", actor.Bot)
+			metrics, e := sql.Open("sqlite", "file:"+filepath.Join(temp, "db", "rolex.db")+"?mode=ro")
+			check(e)
+			defer metrics.Close()
+			var raw string
+			check(metrics.QueryRow("SELECT stats FROM usage JOIN inbox USING(seq) WHERE uid=?", uid).Scan(&raw))
+			var usage struct {
+				store.NativeUsage
+				Total struct {
+					Input  int `json:"inputTokens"`
+					Cached int `json:"cachedInputTokens"`
+				}
+			}
+			check(json.Unmarshal([]byte(raw), &usage))
+			t.Logf("synthetic request fresh input=%d", usage.Input+usage.Write+int64(usage.Total.Input-usage.Total.Cached))
 			continue
 		}
 		file := filepath.Join(t.TempDir(), "probe")

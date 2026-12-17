@@ -28,7 +28,7 @@ func (g *Engine) attach(profile continuity.Profile) {
 		}
 		var items []continuity.Item
 		if t.Command == "/skill" {
-			skill, task, e := profile.Skill(t.Scope, t.Text)
+			skill, task, e := profile.SkillContext(t.Scope, t.Text)
 			if e != nil {
 				return e
 			}

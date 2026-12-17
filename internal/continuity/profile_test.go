@@ -40,3 +40,29 @@ func TestBadPathsAndSections(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressiveSkill(t *testing.T) {
+	root := t.TempDir()
+	owner := telegram.Scope{Bot: "bot", Chat: 1, Sender: 1, Profile: "main", Workspace: "home", Access: "owner", Kind: "dm"}
+	p := Profile{Owner: owner, SkillHome: root, Skills: map[string]bool{"ops/demo": true}}
+	dir := filepath.Join(root, "skills/ops/demo")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := "## Prerequisites\nKeep the backup.\n## Background\n" + strings.Repeat("long context ", 500) + "\n## Restart\nUse the correct service."
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := p.SkillContext(owner, "ops/demo\nrestart")
+	if err != nil || len(item.Body) > 2000 || !strings.Contains(item.Body, "Keep the backup.") || !strings.Contains(item.Body, "correct service") || strings.Contains(item.Body, "long context") {
+		t.Fatal("missing important sections or oversized")
+	}
+	full, _, err := p.SkillContext(owner, "ops/demo::*\nrestart")
+	if err != nil || full.Body != body {
+		t.Fatal("full read")
+	}
+	section, _, err := p.SkillContext(owner, "ops/demo::Background\nrestart")
+	if err != nil || !strings.Contains(section.Body, "long context") || strings.Contains(section.Body, "correct service") {
+		t.Fatal("exact section")
+	}
+}

@@ -175,7 +175,7 @@ func (p Profile) Skill(s telegram.Scope, arg string) (Item, string, error) {
 			return Item{}, "", telegram.Denied
 		}
 	}
-	if has {
+	if has && !(section == "*" && p.SkillHome != "") {
 		body = excerpt(body, section)
 	}
 	body = strings.TrimSpace(body)
