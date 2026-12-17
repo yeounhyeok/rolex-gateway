@@ -111,7 +111,7 @@ func codexTotals(stats []byte) (NativeUsage, bool) {
 // Codex reports cumulative thread totals. Never skip an unmetered predecessor
 // or substitute the last individual call for an entire multi-tool turn.
 func (s *Store) turnUsage(t Turn, stats []byte) (NativeUsage, bool) {
-	if t.Backend == "claude" {
+	if t.Backend == "claude" || t.Backend == "anthropic-api" {
 		v, err := parseUsage(string(stats))
 		return v, err == nil
 	}

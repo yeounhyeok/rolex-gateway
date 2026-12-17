@@ -29,29 +29,31 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
-	Typing     func(context.Context, telegram.Scope) error
-	pulses     map[[2]int64]time.Time
-	PeerActive func(context.Context, telegram.Scope) bool
-	routing    bool
-	codex      codex.Config
-	harness    *harness
-	yolo       bool
-	Download   func(context.Context, string) ([]byte, error)
-	history    *privateHistory
-	local      *LocalTools
-	db         *store.Store
-	policy     func() telegram.Policy // immutable snapshots
-	open       Factory
-	pool       *session.Pool
-	mu         sync.Mutex
-	active     map[lane]run
-	delivering sync.Mutex
-	prepare    func(*store.Turn) error
-	admit      func(telegram.Scope) bool
-	mmu        sync.Mutex
-	model      string
-	saveModel  func(string)
-	live       map[int64]*Live // nil unless the agent engine enables streaming
+	Typing       func(context.Context, telegram.Scope) error
+	pulses       map[[2]int64]time.Time
+	PeerActive   func(context.Context, telegram.Scope) bool
+	routing      bool
+	codex        codex.Config
+	api          claude.API
+	usageSummary func() string
+	harness      *harness
+	yolo         bool
+	Download     func(context.Context, string) ([]byte, error)
+	history      *privateHistory
+	local        *LocalTools
+	db           *store.Store
+	policy       func() telegram.Policy // immutable snapshots
+	open         Factory
+	pool         *session.Pool
+	mu           sync.Mutex
+	active       map[lane]run
+	delivering   sync.Mutex
+	prepare      func(*store.Turn) error
+	admit        func(telegram.Scope) bool
+	mmu          sync.Mutex
+	model        string
+	saveModel    func(string)
+	live         map[int64]*Live // nil unless the agent engine enables streaming
 }
 
 func New(db *store.Store, p func() telegram.Policy, open Factory) *Engine {

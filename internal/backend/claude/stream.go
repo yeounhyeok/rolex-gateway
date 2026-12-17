@@ -1,4 +1,4 @@
-// Package claude keeps a single native CLI per active session. No provider tokens or HTTP proxy.
+// Package claude keeps a single native CLI per active session. Credentials are kept out of prompts and tool events.
 package claude
 
 import (
@@ -29,7 +29,7 @@ type Result = backend.Result
 type Config struct {
 	Binary, Home, Dir, Prompt, Model string
 	Forum, LocalOnly                 bool
-	ownerHome                        string
+	ownerHome, apiKeyFile            string
 }
 type Client struct {
 	id                      string
@@ -121,6 +121,9 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 				args = append(args, "--allowedTools", tools)
 			}
 		}
+	}
+	if c.apiKeyFile != "" {
+		args = append(args, "--settings", c.apiSettings())
 	}
 	args = append(args, "--model", c.Model, mode, id)
 	cmd := exec.Command(c.Binary, args...)

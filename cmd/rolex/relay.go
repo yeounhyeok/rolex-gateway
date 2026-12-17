@@ -210,7 +210,8 @@ func relay() error {
 			return telegram.Denied
 		}
 	}
-	g, e := gateway.NewOwnerAgent(db, current, profile, pair, liveModel, nil)
+	usage := new(claude.UsageCache)
+	g, e := gateway.NewOwnerAgent(db, current, profile, pair, liveModel, usage.Percent)
 	if e != nil {
 		return e
 	}
@@ -233,11 +234,35 @@ func relay() error {
 	if e = g.AttachHarness(library, topics, c.guards(wire)); e != nil {
 		return e
 	}
+	go func() {
+		tick := time.NewTicker(2 * time.Minute)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			pair.RefreshUsage(ctx, usage)
+			count := 0
+			for _, id := range pair.IDs {
+				if _, ok := usage.Percent(id); ok {
+					count++
+				}
+			}
+			fmt.Fprintf(os.Stderr, "Claude usage snapshots=%d/2\n", count)
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	api, err := claude.LoadAPI(ctx, root, filepath.Join(home, ".local/bin/claude"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Anthropic API unavailable; subscription routing unchanged")
+	}
+	g.AttachAnthropic(api, func() string { return usage.Summary(pair.IDs) })
 	cfg := installedCodex(ctx, home, root)
 	if e = g.EnableRouting(cfg); e != nil {
 		return e
 	}
-	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d\n", g.Model(), len(cfg.Models))
+	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d anthropic_api_models=%d\n", g.Model(), len(cfg.Models), len(api.Models))
 	go library.Warm()
 	g.Download = wire.Download
 	g.Typing = wire.Typing

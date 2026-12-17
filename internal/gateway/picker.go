@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"rolex/internal/backend/claude"
 	"rolex/internal/telegram"
 	"strconv"
 	"strings"
@@ -55,7 +56,17 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		} else {
 			out.Text += "\nCodex 로그인 확인이 필요합니다."
 		}
-		out.Keys = telegram.Keyboard{row, {cancel}}
+		out.Keys = telegram.Keyboard{row}
+		if len(g.api.Models) > 0 {
+			next := "api:0"
+			if cmd == "/backend" {
+				next = "b:" + claude.APIName
+			}
+			out.Keys = append(out.Keys, []telegram.Button{button(mark("Anthropic API · 별도 과금", engine == claude.APIName), next)})
+		} else if g.usageSummary != nil {
+			out.Text += "\nAnthropic API 연결을 확인할 수 없습니다."
+		}
+		out.Keys = append(out.Keys, []telegram.Button{cancel})
 		return out, nil
 	}
 	family, num, ok := strings.Cut(action, ":")
@@ -63,11 +74,16 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 	models := claudeChoices
 	if family == "codex" {
 		models = g.codex.Models
+	} else if family == "api" {
+		models = g.api.Models
 	}
-	if cmd != "/model" || !ok || err != nil || family != "claude" && family != "codex" || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
+	if cmd != "/model" || !ok || err != nil || family != "claude" && family != "codex" && family != "api" || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
 		return telegram.Menu{}, telegram.Denied
 	}
 	out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
+	if family == "api" {
+		out.Text += "\nAnthropic API · 구독과 별도 과금"
+	}
 	if family == "claude" {
 		out.Text += "\n자동은 Claude 기본 버전을 따릅니다. 오른쪽 버튼으로 버전을 고정할 수 있습니다."
 	}
@@ -84,7 +100,14 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 				label += " 자동"
 			}
 		}
-		out.Keys[j] = append(out.Keys[j], button(mark(label, name == model), modelToken(name)))
+		token := name
+		selected := name == model && engine == family
+		if family == "api" {
+			token = "api:" + name
+			label = claudeLabel(name)
+			selected = name == model && engine == claude.APIName
+		}
+		out.Keys[j] = append(out.Keys[j], button(mark(label, selected), modelToken(token)))
 	}
 	if len(models) > pageSize {
 		nav := []telegram.Button{}
@@ -135,7 +158,7 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 	case action == "x":
 		in.Text = "cancel"
 		in.Reply = "선택을 닫았습니다. 설정은 그대로입니다."
-	case cmd == "/backend" && (action == "b:claude" || action == "b:codex"):
+	case cmd == "/backend" && (action == "b:claude" || action == "b:codex" || action == "b:"+claude.APIName && len(g.api.Models) > 0):
 		in.Text = strings.TrimPrefix(action, "b:")
 	case cmd == "/model" && strings.HasPrefix(action, "m:"):
 		for _, choices := range [][]string{claudeChoices, g.codex.Models} {
@@ -143,6 +166,11 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 				if modelToken(v) == action {
 					in.Text = v
 				}
+			}
+		}
+		for _, v := range g.api.Models {
+			if modelToken("api:"+v) == action {
+				in.Text = "api:" + v
 			}
 		}
 		if in.Text == "" {

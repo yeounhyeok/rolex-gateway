@@ -10,7 +10,10 @@ func (s *Store) Reject(t Turn) error {
 	return s.reject(t, "자료를 불러오지 못했습니다. 허용된 스킬과 섹션명 또는 프로필 설정을 확인해 주세요.")
 }
 func (s *Store) AccountUnavailable(t Turn) error {
-	return s.reject(t, "연결한 계정을 확인하지 못해 실행을 보류했습니다. 다른 계정으로 넘기지 않았습니다.")
+	if t.Backend == "anthropic-api" {
+		return s.reject(t, "Anthropic API 키 또는 모델을 확인할 수 없습니다. /backend에서 실행기를 변경할 수 있습니다.")
+	}
+	return s.reject(t, "계정 연결 또는 사용 한도를 확인해 주세요. 다른 실행기로 자동 전환하지 않았습니다.")
 }
 func (s *Store) reject(t Turn, msg string) error {
 	tx, e := s.db.Begin()
@@ -47,6 +50,12 @@ func (s *Store) ProviderRefused(t Turn, limit bool) error {
 	reason := "Claude 인증 갱신에 실패했습니다."
 	if limit {
 		reason = "Claude 사용량 한도에 도달했습니다."
+	}
+	if t.Backend == "anthropic-api" {
+		reason = "Anthropic API 인증 또는 결제 상태를 확인해 주세요."
+		if limit {
+			reason = "Anthropic API 사용 한도에 도달했습니다."
+		}
 	}
 	tx, e := s.db.Begin()
 	if e != nil {

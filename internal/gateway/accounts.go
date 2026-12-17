@@ -12,7 +12,7 @@ import (
 	"slices"
 )
 
-// Quota is optional, trusted local telemetry only. No reading of OAuth tokens.
+// Quota reads cached percentages only, without doing I/O on a request.
 type Quota func(claude.Identity) (percent int, known bool)
 
 func NewDual(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
@@ -60,6 +60,15 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 				}
 				return &codex.Stream{Config: self.codex, Model: m, Prompt: prompt, Thread: t.Thread, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
+			if t.Backend == claude.APIName {
+				if !self.routing || t.Slot != claude.APIName {
+					return nil, telegram.Denied
+				}
+				return self.api.Open(ctx, m, prompt, t.Native, t.Resume)
+			}
+			if t.Backend != "" && t.Backend != "claude" {
+				return nil, telegram.Denied
+			}
 			return pair.OpenOwner(ctx, id, m, prompt, t.Native, t.Resume)
 		}
 		return pair.OpenAgent(ctx, id, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
@@ -96,14 +105,9 @@ func newDual(db *store.Store, policy func() telegram.Policy, profile continuity.
 }
 func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota) {
 	prepare := g.prepare
-	g.prepare = func(t *store.Turn) error {
+	pin := func(t *store.Turn) error {
 		if (t.Scope.Sender != owner.Sender && !(g.yolo && g.policy().Peer(t.Scope))) || t.Scope.Bot != owner.Bot {
 			return telegram.Denied
-		}
-		if prepare != nil {
-			if e := prepare(t); e != nil {
-				return e
-			}
 		}
 		if t.Backend == "codex" {
 			if !g.routing || !slices.Contains(g.codex.Models, t.Model) || g.db.PinCodex(t, g.codex.Identity) != nil {
@@ -111,10 +115,16 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 			}
 			return nil
 		}
+		if t.Backend == claude.APIName {
+			if !g.yolo || !g.routing || !slices.Contains(g.api.Models, t.Model) || g.db.PinAPI(t) != nil {
+				return claude.ErrAccount
+			}
+			return nil
+		}
 		var choices [2]store.Candidate
 		for i, id := range ids {
 			choices[i] = store.Candidate{Slot: id.Name, Hash: id.Fingerprint}
-			if !t.Resume && quota != nil {
+			if quota != nil && (!t.Resume || g.yolo) {
 				choices[i].Percent, choices[i].Known = quota(id)
 			}
 		}
@@ -123,5 +133,15 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 			return claude.ErrAccount
 		}
 		return e
+	}
+	// Skill and memory reuse depend on the selected login's transcript.
+	g.prepare = func(t *store.Turn) error {
+		if err := pin(t); err != nil {
+			return err
+		}
+		if prepare != nil {
+			return prepare(t)
+		}
+		return nil
 	}
 }

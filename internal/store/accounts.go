@@ -39,14 +39,14 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	if e != nil {
 		return e
 	}
-	// A Codex-only conversation has no Claude ID on disk until its first Claude turn.
+	// Other providers do not create a subscription transcript.
 	if opened && t.Backend == "claude" {
-		var codexOnly bool
-		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend='codex') AND NOT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend='claude')", t.Native, t.Native).Scan(&codexOnly)
+		var otherOnly bool
+		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend IN ('codex','anthropic-api')) AND NOT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend IN ('claude','claude-alt'))", t.Native, t.Native).Scan(&otherOnly)
 		if e != nil {
 			return e
 		}
-		if codexOnly {
+		if otherOnly {
 			opened = false
 			t.Resume = false
 		}
@@ -60,6 +60,18 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 		}
 		if chosen.Slot == "" {
 			return NoAccount
+		}
+		if t.Backend == "claude" && t.Job == 0 {
+			if e := selectLogin(tx, t, chosen, pair); e != nil {
+				return e
+			}
+			if t.Alternate {
+				if chosen.Slot == a.Slot {
+					chosen = b
+				} else {
+					chosen = a
+				}
+			}
 		}
 	} else {
 		if opened || t.Resume {
@@ -104,4 +116,42 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	}
 	t.Slot, t.IdentityHash = chosen.Slot, chosen.Hash
 	return nil
+}
+
+// Each enrolled account keeps a separate CLI history under its own private
+// config directory. Never move credentials or copy a live transcript.
+// Stay warm for small differences. Cross the boundary only between requests.
+func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) error {
+	other := pair[0]
+	if other.Slot == primary.Slot {
+		other = pair[1]
+	}
+	var last string
+	err := tx.QueryRow(`SELECT backend FROM confirmed_turns WHERE native=? AND backend IN ('claude','claude-alt') ORDER BY seq DESC LIMIT 1`, t.Native).Scan(&last)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	t.Alternate = last == "claude-alt"
+	current, spare := primary, other
+	if t.Alternate {
+		current, spare = spare, current
+	}
+	if current.Known {
+		if current.Percent >= 100 && spare.Known && spare.Percent >= 100 {
+			return NoAccount
+		}
+		if current.Percent >= 100 || (spare.Known && current.Percent-spare.Percent >= 10) {
+			t.Alternate = !t.Alternate
+		}
+	}
+	if t.Alternate {
+		if _, e := tx.Exec("INSERT OR IGNORE INTO alternate_account VALUES(?,?,?)", t.Native, other.Slot, other.Hash); e != nil {
+			return e
+		}
+		var valid bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM alternate_account WHERE native=? AND slot=? AND identity_hash=?)", t.Native, other.Slot, other.Hash).Scan(&valid); err != nil || !valid {
+			return NoAccount
+		}
+	}
+	return tx.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend=?)", t.Native, t.HistoryBackend()).Scan(&t.Resume)
 }

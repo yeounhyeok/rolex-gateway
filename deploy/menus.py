@@ -6,7 +6,7 @@ from pathlib import Path
 from check import api
 
 common=[
-    ("help","ROLEX 명령어 안내"),("skill","설치된 스킬 사용"),("model","모델 선택 버튼 열기"),("backend","실행기 선택 · Claude 또는 Codex"),("new","새 대화 시작"),
+    ("help","ROLEX 명령어 안내"),("skill","설치된 스킬 사용"),("model","모델 선택 버튼 열기"),("backend","Claude · Codex · Anthropic API 선택"),("new","새 대화 시작"),
     ("stop","대화 중단 또는 작업 번호로 중단"),("job","별도 작업 시작"),("jobs","작업 목록"),
     ("status","작업 상태 조회"),("continue","작업 이어서 진행 · #번호 요청"),("receipt","작업 결과 요약 · 번호"),
     ("now","현재 답변을 끊고 바로 질문"),("queue","질문을 대기열에 추가")]

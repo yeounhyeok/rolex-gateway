@@ -18,11 +18,11 @@ func (t Turn) PoolKey() string {
 	if t.Model == "" {
 		return t.Native
 	}
-	return t.Native + ":" + t.Backend + ":" + t.Model
+	return t.Native + ":" + t.HistoryBackend() + ":" + t.Model
 }
 func (t Turn) SourceKey(name string) string {
-	if t.Backend == "codex" {
-		return "codex:" + name
+	if t.Backend == "codex" || t.Backend == "anthropic-api" || t.Alternate {
+		return t.HistoryBackend() + ":" + name
 	}
 	return name
 }
@@ -71,7 +71,7 @@ func (s *Store) Handoff(t Turn) (string, error) {
 	rows, e := s.db.Query(`SELECT i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
  WHERE c.native=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
  AND c.backend!=? AND c.seq<? AND c.seq>coalesce((SELECT max(seq) FROM confirmed_turns WHERE native=? AND backend=?),0)
- ORDER BY c.seq DESC LIMIT 2`, t.Native, t.Scope.Key(), t.Backend, t.Seq, t.Native, t.Backend)
+ ORDER BY c.seq DESC LIMIT 2`, t.Native, t.Scope.Key(), t.HistoryBackend(), t.Seq, t.Native, t.HistoryBackend())
 	if e != nil {
 		return "", e
 	}
@@ -122,4 +122,54 @@ func (s *Store) MenuCommand(scope telegram.Scope, seq, mid int64) (string, error
 		return "", telegram.Denied
 	}
 	return cmd, e
+}
+
+// Earlier databases restricted the backend column to two providers.
+// Rebuild just this table inside a transaction, preserving every selection.
+func (s *Store) migrateProviders() error {
+	var ddl string
+	if err := s.db.QueryRow("SELECT sql FROM sqlite_master WHERE name='route_changes'").Scan(&ddl); err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "'anthropic-api'") {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`ALTER TABLE route_changes RENAME TO routes_before_api;
+ DROP INDEX scope_routes;` + schema + `
+ INSERT INTO route_changes(seq,scope,backend,model) SELECT seq,scope,backend,model FROM routes_before_api;
+ DROP TABLE routes_before_api;`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (t Turn) HistoryBackend() string {
+	if t.Alternate {
+		return "claude-alt"
+	}
+	return t.Backend
+}
+
+func (s *Store) PinAPI(t *Turn) error {
+	if t.Backend != "anthropic-api" {
+		return NoAccount
+	}
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend=?)", t.Native, t.Backend).Scan(&t.Resume); err != nil {
+		return err
+	}
+	t.Slot = t.Backend
+	_, err := s.db.Exec("INSERT INTO turn_account(seq,slot) VALUES(?,?)", t.Seq, t.Slot)
+	return err
+}
+
+func defaultHistory(t Turn) string {
+	if t.Backend == "" {
+		return "claude"
+	}
+	return t.HistoryBackend()
 }

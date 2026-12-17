@@ -32,6 +32,7 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	Alternate              bool
 	Plan                   Plan
 	ModelLabel             string
 	Failure                string
@@ -88,6 +89,9 @@ func Open(dir string) (*Store, error) {
  INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,printf('#%d · 실행기가 중단되어 결과를 확인할 수 없습니다. 중복 실행을 막기 위해 멈췄습니다.',job) FROM inbox WHERE job>0 AND state='running';
  DELETE FROM bindings WHERE (scope,job) IN (SELECT scope,job FROM inbox WHERE state='running' AND cmd<>'/approve');
  UPDATE inbox SET state='unknown' WHERE state='running'; UPDATE outbox SET state='unknown' WHERE state='sending';UPDATE progress SET state='unknown' WHERE state='sending';COMMIT;`)
+	if e == nil {
+		e = s.migrateProviders()
+	}
 	if e != nil {
 		s.Close()
 		return nil, e
@@ -476,12 +480,12 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 			}
 		}
 		if t.Backend != "" {
-			if _, e = tx.Exec("INSERT INTO confirmed_turns(seq,native,backend) VALUES(?,?,?)", t.Seq, t.Native, t.Backend); e != nil {
+			if _, e = tx.Exec("INSERT INTO confirmed_turns(seq,native,backend) VALUES(?,?,?)", t.Seq, t.Native, t.HistoryBackend()); e != nil {
 				return e
 			}
 		}
 		if t.Compacted {
-			if _, e = tx.Exec("DELETE FROM supplied WHERE native=? AND (name LIKE 'codex:%')=?", t.Native, t.Backend == "codex"); e != nil {
+			if _, e = tx.Exec("DELETE FROM supplied WHERE native=? AND CASE WHEN name LIKE 'codex:%' THEN 'codex' WHEN name LIKE 'anthropic-api:%' THEN 'anthropic-api' WHEN name LIKE 'claude-alt:%' THEN 'claude-alt' ELSE 'claude' END=?", t.Native, defaultHistory(t)); e != nil {
 				return e
 			}
 			t.Supplied = nil

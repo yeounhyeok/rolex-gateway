@@ -27,6 +27,8 @@ func claudeLabel(id string) string {
 func answerModelLabel(engine, actual, selected string) string {
 	format := func(id string) string {
 		switch {
+		case engine == "anthropic-api" && ValidModel(id):
+			return "Anthropic API · " + claudeLabel(id)
 		case engine == "claude" && ValidModel(id):
 			return "Claude " + strings.TrimPrefix(claudeLabel(id), "claude-")
 		case engine == "codex" && gptModel.MatchString(id):

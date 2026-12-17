@@ -186,7 +186,7 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
         FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
         WHERE c.native=? AND c.backend=? AND i.scope=? AND i.seq<? AND i.state='done'
         AND i.cmd='' AND i.job=0 AND o.state='sent' AND o.sent_id IS NOT NULL
-        ORDER BY i.seq DESC LIMIT 5`, t.Native, t.Backend, sc.Key(), t.Seq)
+        ORDER BY i.seq DESC LIMIT 5`, t.Native, t.HistoryBackend(), sc.Key(), t.Seq)
 		if err != nil {
 			return "", err
 		}
