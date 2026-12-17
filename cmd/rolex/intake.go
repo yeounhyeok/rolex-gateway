@@ -20,6 +20,30 @@ type intake struct {
 	wake   func()
 }
 
+// Check before deduplicating, so a tagged final edit can still run.
+func ignorePeerUpdate(m telegram.Message, botID int64) bool {
+	if !m.From.Bot {
+		return false
+	}
+	text := strings.TrimSpace(m.Text)
+	if strings.HasPrefix(text, "/") {
+		return false
+	}
+	m.Reply = nil
+	if !m.AddressedTo(relayName, botID) {
+		return true
+	}
+	return peerProgress(m)
+}
+
+func peerProgress(m telegram.Message) bool {
+	if !m.From.Bot {
+		return false
+	}
+	header := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Text), "@"+relayName))
+	return strings.HasPrefix(header, "⏳ 작업 중") || strings.HasPrefix(header, "⌛ 작업 중")
+}
+
 func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 	if u.ID == nil {
 		return telegram.Denied
@@ -43,6 +67,9 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 		if m.Caption != "" && m.Text == "" {
 			m.Text = m.Caption
 			m.Entities = m.CaptionEntities
+		}
+		if peerProgress(*m) {
+			return nil
 		}
 		if m.ID <= 0 || m.Date < i.c.Since || m.Date > time.Now().Unix()+60 {
 			return nil
@@ -72,6 +99,9 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 			if e := i.db.Observe(m.Chat.ID, thread, m.ID, m.Date, reply, store.Speaker(m.From), m.Text); e != nil {
 				return e
 			}
+		}
+		if ignorePeerUpdate(*m, i.c.BotID) {
+			return nil
 		}
 		if edited {
 			if !m.AddressedTo(relayName, i.c.BotID) || strings.HasPrefix(strings.TrimSpace(m.Text), "/") {

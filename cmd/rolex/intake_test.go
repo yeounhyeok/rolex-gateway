@@ -85,3 +85,25 @@ func TestDirectIngress(t *testing.T) {
 		t.Fatal("command failed to release waiting message")
 	}
 }
+
+func TestPeerProgressAndFinalEdit(t *testing.T) {
+	m := telegram.Message{ID: 88, From: telegram.User{Bot: true}, Reply: &telegram.Message{ID: 22, From: telegram.User{ID: 100, Bot: true}}}
+	for _, tc := range []struct {
+		text string
+		skip bool
+	}{
+		{"⏳ 작업 중 · 1분 안\n· 명령 실행 · 학교 GPU 상태 확인", true},
+		{"진행 중", true}, {"@" + relayName + " ⏳ 작업 중 · 1분", true},
+		{"@" + relayName + " 결과입니다", false}, {"/status@" + relayName, false},
+	} {
+		m.Text = tc.text
+		if ignorePeerUpdate(m, 100) != tc.skip {
+			t.Errorf("unexpected peer handling %q", m.Text)
+		}
+	}
+	m.From.Bot = false
+	m.Text = "⏳ 작업 중 이게 뭐야"
+	if ignorePeerUpdate(m, 100) {
+		t.Fatal("human reply dropped")
+	}
+}
