@@ -16,7 +16,7 @@ def read(db, group, seq, before, query):
         raise SystemExit('not a research topic')
     limit=min(row[1],before) if before else row[1]
     rows=db.execute("""SELECT mid,stamp,speaker,body FROM topic_lines
-        WHERE chat=? AND thread=? AND mid<? AND body<>'' AND stamp>=unixepoch()-2592000
+        WHERE chat=? AND thread=? AND mid<? AND body<>'' AND stamp>=CAST(strftime('%s','now') AS INTEGER)-2592000
         AND instr(lower(speaker||' '||body),lower(?))>0 ORDER BY mid DESC LIMIT 40""",
         (group,scope['Thread'],limit,query))
     result=[]

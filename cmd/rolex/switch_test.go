@@ -86,7 +86,8 @@ func TestLiveSwitch(t *testing.T) {
 
 // Synthetic people and bots, real providers, temporary state. Never send to Telegram.
 func TestPeerNative(t *testing.T) {
-	if os.Getenv("ROLEX_PEER_TEST") != "yes" {
+	history := os.Getenv("ROLEX_TOPIC_TEST") == "yes"
+	if !history && os.Getenv("ROLEX_PEER_TEST") != "yes" {
 		t.SkipNow()
 	}
 	h, _ := os.UserHomeDir()
@@ -121,6 +122,24 @@ func TestPeerNative(t *testing.T) {
 	check(g.EnableRouting(cx))
 	i := intake{cfg, db, g, func() {}}
 	var uid int64
+	if history {
+		for _, line := range []struct {
+			sender telegram.User
+			text   string
+			thread int64
+		}{
+			{telegram.User{ID: 44, FirstName: "Alice"}, "My fruit is persimmon.", 617},
+			{telegram.User{ID: 45, FirstName: "LabBot", Bot: true}, "My color is saffron.", 617},
+			{telegram.User{ID: 45, FirstName: "LabBot", Bot: true}, "My color is blue.", 618},
+		} {
+			uid++
+			msg := telegram.Message{ID: uid + 100, Date: time.Now().Unix(), Chat: telegram.Chat{ID: -11, Type: "supergroup", Forum: true}, Topic: true, Thread: line.thread, From: line.sender, Text: line.text}
+			check(i.accept(tgwire.Incoming{ID: &uid, Message: &msg}, nil))
+			if seen, e := db.Seen(p.Bot, uid); e != nil || seen {
+				t.Fatal("passive message routed")
+			}
+		}
+	}
 	for _, actor := range []telegram.User{{ID: 44}, {ID: 45, Bot: true}} {
 		chat := telegram.Chat{ID: -11, Type: "supergroup", Forum: true}
 		msg := telegram.Message{Chat: chat, Topic: true, Thread: 617, From: actor, Reply: &telegram.Message{ID: 70, Chat: chat, Topic: true, Thread: 617, From: telegram.User{ID: 100, Bot: true}}}
@@ -148,6 +167,17 @@ func TestPeerNative(t *testing.T) {
 		}
 		if !actor.Bot {
 			send("/backend@"+relayName+" codex", "codex", true)
+		}
+		if history {
+			msg.Reply = nil
+			tag := "@" + relayName
+			if actor.Bot {
+				tag = "ROLEX"
+				msg.Entities = []telegram.Entity{{Type: "text_mention", Length: 5, User: &telegram.User{ID: 100, Bot: true}}}
+			}
+			send(tag+" From this topic only, what fruit did Alice mention, and what color did LabBot name? Reply only in English as fruit-color with a hyphen. No tools.", "persimmon-saffron", false)
+			t.Log("verified same-topic human and bot quotes via mention, bot", actor.Bot)
+			continue
 		}
 		file := filepath.Join(t.TempDir(), "probe")
 		send("Use the shell to run exactly printf 'sample' > "+file+" and then read only that temporary file. Respond with only the file contents. No other files or commands.", "sample", false)
