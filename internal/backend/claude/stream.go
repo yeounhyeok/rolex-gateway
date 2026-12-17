@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +31,7 @@ type Result struct {
 type Config struct {
 	Binary, Home, Dir, Prompt, Model string
 	Forum, LocalOnly                 bool
+	ownerHome                        string
 }
 type Client struct {
 	id                      string
@@ -39,7 +41,8 @@ type Client struct {
 	scan                    *bufio.Scanner
 	once                    sync.Once
 	ownerTools, initialized bool
-	agent, forum, localOnly bool
+	agent, yolo             bool
+	permitted               []string
 	lease                   *os.File
 }
 
@@ -47,6 +50,7 @@ type Client struct {
 const ToolMark = "\uE000"
 
 var agentTools = []string{"Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite"}
+var ownerToolsList = []string{"Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite", "NotebookEdit"}
 var forumTools = []string{"WebSearch", "WebFetch", "TodoWrite"}
 
 func (c Config) Open(id string, resume bool) (*Client, error) {
@@ -73,25 +77,21 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 	if ownerTools {
 		limit, tools = "4", "Read,TodoWrite"
 	}
-	args := []string{"-p", "--max-turns", limit, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", tools, "--strict-mcp-config", "--disable-slash-commands", "--append-system-prompt", c.Prompt, "--model", c.Model, mode, id}
 	var lease *os.File
+	var permitted []string
+	yolo := agent && c.ownerHome != ""
 	if agent {
-		permitted := agentTools
+		limit = "60"
+		permitted = agentTools
 		if c.Forum {
 			permitted = forumTools
 		}
+		if yolo {
+			limit = "150"
+			permitted = ownerToolsList
+		}
 		permitted = selectTools(permitted, c.LocalOnly)
-		list := strings.Join(permitted, ",")
-		args[2] = "60"
-		for i := range args {
-			if args[i] == "--tools" {
-				args[i+1] = list
-			}
-		}
-		args = append(args, "--permission-mode", "dontAsk")
-		if list != "" {
-			args = append(args, "--allowedTools", list)
-		}
+		tools = strings.Join(permitted, ",")
 		var err error
 		lease, err = os.OpenFile(filepath.Join(c.Home, "worker.lease"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
@@ -106,6 +106,19 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 			return nil, ErrAccount
 		}
 	}
+	args := []string{"-p", "--max-turns", limit, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", tools, "--strict-mcp-config", "--disable-slash-commands", "--append-system-prompt", c.Prompt}
+	if yolo {
+		args = append(args, "--permission-mode", "bypassPermissions", "--setting-sources", "", "--add-dir", c.ownerHome)
+	} else {
+		args = append(args, "--restricted")
+		if agent {
+			args = append(args, "--permission-mode", "dontAsk")
+			if tools != "" {
+				args = append(args, "--allowedTools", tools)
+			}
+		}
+	}
+	args = append(args, "--model", c.Model, mode, id)
 	cmd := exec.Command(c.Binary, args...)
 	cmd.Dir = c.Dir
 	cmd.Env = c.env()
@@ -132,7 +145,7 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 	s.Buffer(make([]byte, 8192), 4<<20)
 	held := lease
 	lease = nil
-	return &Client{lease: held, forum: c.Forum, localOnly: c.LocalOnly, ownerTools: ownerTools, agent: agent, id: id, cmd: cmd, input: in, output: out, scan: s}, nil
+	return &Client{lease: held, yolo: yolo, permitted: permitted, ownerTools: ownerTools, agent: agent, id: id, cmd: cmd, input: in, output: out, scan: s}, nil
 }
 func (c *Client) Close() {
 	c.once.Do(func() {
@@ -152,15 +165,16 @@ func (c *Client) Close() {
 
 type event struct {
 	Result
-	Type, Subtype string
-	ID            string            `json:"session_id"`
-	Failed        *bool             `json:"is_error"`
-	Tools         []string          `json:"tools"`
-	Servers       []json.RawMessage `json:"mcp_servers"`
-	Parent        string            `json:"parent_tool_use_id"`
-	Event         struct{ Delta struct{ Type, Text string } }
-	APIError      bool `json:"isApiErrorMessage"`
-	Message       struct {
+	Type, Subtype  string
+	PermissionMode string            `json:"permissionMode"`
+	ID             string            `json:"session_id"`
+	Failed         *bool             `json:"is_error"`
+	Tools          []string          `json:"tools"`
+	Servers        []json.RawMessage `json:"mcp_servers"`
+	Parent         string            `json:"parent_tool_use_id"`
+	Event          struct{ Delta struct{ Type, Text string } }
+	APIError       bool `json:"isApiErrorMessage"`
+	Message        struct {
 		Model   string
 		Content []struct {
 			Type, Name, Text string
@@ -171,7 +185,7 @@ type event struct {
 
 // Tool arguments can contain credentials, file paths and user content.
 func describe(name string, _ map[string]any) string {
-	for _, n := range agentTools {
+	for _, n := range ownerToolsList {
 		if name == n {
 			return "🔧 " + name
 		}
@@ -179,6 +193,14 @@ func describe(name string, _ map[string]any) string {
 	return "🔧 도구 실행"
 }
 
+func containsOwnerTools(tools []string) bool {
+	for _, name := range []string{"Bash", "Read", "Write", "Edit", "Glob", "Grep"} {
+		if !slices.Contains(tools, name) {
+			return false
+		}
+	}
+	return true
+}
 func validAgentTools(tools []string) bool { return validSet(tools, agentTools) }
 func validSet(tools, allowed []string) bool {
 	if len(tools) == 0 {
@@ -239,11 +261,10 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 		switch v.Type {
 		case "system":
 			if v.Subtype == "init" {
-				allowed := agentTools
-				if c.forum {
-					allowed = forumTools
+				if c.yolo && (v.PermissionMode != "bypassPermissions" || !containsOwnerTools(v.Tools)) {
+					return zero, ErrProtocol
 				}
-				if c.agent && (!validSet(v.Tools, selectTools(allowed, c.localOnly)) || v.ID != c.id) || !c.agent && !validTools(c.ownerTools, v.Tools) || len(v.Servers) != 0 || (c.ownerTools && v.ID != c.id) {
+				if c.agent && (!validSet(v.Tools, c.permitted) || v.ID != c.id) || !c.agent && !validTools(c.ownerTools, v.Tools) || len(v.Servers) != 0 || (c.ownerTools && v.ID != c.id) {
 					return zero, ErrProtocol
 				}
 				c.initialized = true

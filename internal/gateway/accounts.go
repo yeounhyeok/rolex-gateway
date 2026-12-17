@@ -28,6 +28,12 @@ func NewDualScoped(db *store.Store, policy func() telegram.Policy, profile conti
 // NewDualAgent gives the exact owner a scope-specific restricted
 // native tool set with streamed progress. Everything else is denied by the policy snapshot.
 func NewDualAgent(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
+	return newAgent(db, policy, profile, pair, model, quota, false)
+}
+func NewOwnerAgent(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
+	return newAgent(db, policy, profile, pair, model, quota, true)
+}
+func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota, yolo bool) (*Engine, error) {
 	var self *Engine
 	g, e := newDual(db, policy, profile, pair, model, quota, func(t store.Turn, prompt string) (session.Stream, error) {
 		if t.Scope.Sender != profile.Owner.Sender || !policy().Allows(t.Scope, true) {
@@ -37,11 +43,20 @@ func NewDualAgent(db *store.Store, policy func() telegram.Policy, profile contin
 		if self != nil {
 			m = self.Model()
 		}
-		return pair.OpenAgent(claude.WithLocalOnly(context.Background(), t.LocalOnly), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
+		ctx := claude.WithLocalOnly(context.Background(), t.LocalOnly)
+		id := claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}
+		if yolo {
+			if self == nil || self.harness == nil || t.Scope.Bot != profile.Owner.Bot || t.Scope != profile.Owner && t.Scope.Kind != "topic" {
+				return nil, telegram.Denied
+			}
+			return pair.OpenOwner(ctx, id, m, prompt, t.Native, t.Resume)
+		}
+		return pair.OpenAgent(ctx, id, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
 	})
 	if e == nil {
 		self = g
 		g.model = model
+		g.yolo = yolo
 		g.live = map[int64]*Live{}
 	}
 	return g, e

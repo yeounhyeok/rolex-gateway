@@ -116,8 +116,14 @@ func (c *Client) Download(ctx context.Context, id string) ([]byte, error) {
 }
 
 // Verify that the private forum still consists of the bot and its owner.
-// Shared research traffic takes a separate route before this check.
+
 func (c *Client) PrivateForum(group, owner int64) func(context.Context) bool {
+	return c.forumGuard(group, owner, true)
+}
+func (c *Client) SharedForum(group, owner int64) func(context.Context) bool {
+	return c.forumGuard(group, owner, false)
+}
+func (c *Client) forumGuard(group, owner int64, private bool) func(context.Context) bool {
 	var mu sync.Mutex
 	var until time.Time
 	return func(ctx context.Context) bool {
@@ -133,10 +139,10 @@ func (c *Client) PrivateForum(group, owner int64) func(context.Context) bool {
 			Status string
 			User   struct{ ID int64 }
 		}
-		if c.post(sub, "getChatMemberCount", map[string]int64{"chat_id": group}, &count) != nil || count != 2 {
+		if private && (c.post(sub, "getChatMemberCount", map[string]int64{"chat_id": group}, &count) != nil || count != 2) {
 			return false
 		}
-		if c.post(sub, "getChatMember", map[string]int64{"chat_id": group, "user_id": owner}, &user) != nil || user.User.ID != owner || user.Status != "creator" && user.Status != "administrator" && user.Status != "member" {
+		if c.post(sub, "getChatMember", map[string]int64{"chat_id": group, "user_id": owner}, &user) != nil || user.User.ID != owner || user.Status != "creator" && user.Status != "administrator" && (!private || user.Status != "member") {
 			return false
 		}
 		until = time.Now().Add(12 * time.Second)

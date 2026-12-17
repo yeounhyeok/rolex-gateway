@@ -17,6 +17,12 @@ import (
 
 // Real sources and a new throwaway native ID; no production turns or deliveries.
 func TestHarnessQuestion(t *testing.T) {
+	testHarness(t, false)
+}
+func TestResearchYOLO(t *testing.T) {
+	testHarness(t, true)
+}
+func testHarness(t *testing.T, research bool) {
 	if os.Getenv("ROLEX_HARNESS_TEST") != "yes" {
 		t.SkipNow()
 	}
@@ -48,17 +54,50 @@ func TestHarnessQuestion(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g, e := gateway.NewDualAgent(db, func() telegram.Policy { return p }, profile, pair, liveModel, nil)
+	g, e := gateway.NewOwnerAgent(db, func() telegram.Policy { return p }, profile, pair, liveModel, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer g.Close()
-	if g.AttachHistory(owner, h, filepath.Join(root, "history.json")) != nil || g.AttachHarness(liveLibrary(home, h), topics, wire.PrivateForum(c.Group, c.Owner)) != nil {
+	if g.AttachHistory(owner, h, filepath.Join(root, "history.json")) != nil || g.AttachHarness(liveLibrary(home, h), topics, c.guards(wire)) != nil {
 		t.Fatal("harness")
 	}
 	uid := int64(41)
 	u := tgwire.Incoming{ID: &uid, Message: &telegram.Message{Chat: telegram.Chat{ID: c.Group, Type: "supergroup", Forum: true}, From: telegram.User{ID: c.Owner}, ID: 78, Date: time.Now().Unix(), Topic: true, Thread: 8, Text: "chat.yeoun.org 를 ino 에서 호스팅하는거 어때"}}
 	i := intake{c, db, g, func() {}}
+	if research {
+		u.Message.Chat.ID = c.Research
+		u.Message.Thread = 617
+		u.Message.Reply = &telegram.Message{ID: 10, From: telegram.User{ID: c.BotID, Bot: true}, Chat: u.Message.Chat, Topic: true, Thread: 617}
+		file := filepath.Join(t.TempDir(), "probe")
+		u.Message.Text = "Use Bash to run exactly printf 'sample' > " + file + " and use Read to read only that temporary file. Respond with only the file contents. No other files or commands."
+		if e = i.accept(u, nil); e != nil {
+			t.Fatal(e)
+		}
+		if e = g.Work(ctx); e != nil {
+			t.Fatal(e)
+		}
+		l := g.LiveFor(1)
+		if l == nil {
+			t.Fatal("missing turn")
+		}
+		tools, _, _, _ := l.View()
+		t.Log("tools", tools)
+		raw, err := os.ReadFile(file)
+		if err != nil || string(raw) != "sample" || !strings.Contains(strings.Join(tools, " "), "Bash") {
+			t.Error("missing Bash result")
+		}
+		e = g.Deliver(ctx, func(_ context.Context, d store.Delivery) (int64, error) {
+			if d.Scope.Chat != c.Research || d.Scope.Thread != 617 || !strings.Contains(d.Body, "sample") {
+				t.Error("wrong delivery")
+			}
+			return 101, nil
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return
+	}
 	initial := *u.Message
 	initial.Text = "Reply OK only."
 	initial.ID = 77

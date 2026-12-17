@@ -51,3 +51,10 @@ func (s *Store) KnownReply(in telegram.Input) (bool, error) {
 	}
 	return e == nil, e
 }
+
+// A replay after switching consumers must never promote an already routed Hermes update.
+func (s *Store) ResearchSeen(id int64) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM research_queue WHERE uid=?)", id).Scan(&ok)
+	return ok, err
+}

@@ -21,19 +21,45 @@ type intake struct {
 }
 
 func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
-	if u.ChatID() == i.c.Research && i.c.Research < 0 {
-		return i.db.Research(*u.ID, raw)
+	if u.ID == nil {
+		return telegram.Denied
 	}
 	m := u.Message
-	if m == nil || m.From.ID != i.c.Owner || m.From.Bot || m.SenderChat != nil || m.Business != "" || m.Date < i.c.Since || m.Date > time.Now().Unix()+60 {
+	shared := u.ChatID() == i.c.Research && i.c.Research < 0
+	if m == nil || m.From.ID != i.c.Owner || m.From.Bot || m.SenderChat != nil || m.Business != "" {
+		if shared {
+			return i.db.Research(*u.ID, raw)
+		}
 		return nil
+	}
+	if m.Date < i.c.Since || m.Date > time.Now().Unix()+60 || len(m.ForwardOrigin) != 0 || m.ViaBot != nil {
+		return nil
+	}
+	if m.Caption != "" && m.Text == "" {
+		m.Text = m.Caption
+		m.Entities = m.CaptionEntities
+	}
+	if shared {
+		text := strings.TrimSpace(m.Text)
+		if strings.HasPrefix(text, "/") {
+			_, name, directed := strings.Cut(strings.Fields(text)[0], "@")
+			if directed && !strings.EqualFold(name, relayName) {
+				return nil
+			}
+		} else if !m.AddressedTo(relayName, i.c.BotID) {
+			return nil
+		}
+		seen, err := i.db.ResearchSeen(*u.ID)
+		if err != nil || seen {
+			return err
+		}
 	}
 	p, _, topics, err := i.c.scopes()
 	if err != nil {
 		return err
 	}
 	probe := *m
-	probe.Text = "scope"
+	probe.Text = "/help"
 	probe.Reply = nil
 	scope, err := p.Admit(telegram.Update{ID: *u.ID, Message: &probe})
 	if err != nil || (scope.Scope.Kind != "dm" && !allowedForum(scope.Scope, topics)) {
@@ -62,7 +88,10 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 			return i.db.Notice(scope, "사진과 PDF는 5MiB, 텍스트 파일은 128KiB까지 처리할 수 있습니다.")
 		}
 		m.FileID = file.ID
-		m.Text = "첨부 자료를 확인해 주세요.\n" + m.Caption
+		m.Text = m.Caption
+		if strings.TrimSpace(m.Text) == "" {
+			m.Text = "첨부 자료를 확인해 주세요."
+		}
 	} else if strings.TrimSpace(m.Text) == "" {
 		if m.Voice != nil || m.Video != nil || m.Sticker != nil || m.Audio != nil || m.Animation != nil {
 			return i.db.Notice(scope, "현재 사진, PDF, 텍스트를 지원합니다. 음성이나 동영상은 텍스트나 캡처로 보내 주세요.")
@@ -74,7 +103,7 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 	if err != nil {
 		return i.db.Notice(scope, "처리할 수 없는 명령 또는 답장입니다. /help 로 사용법을 확인해 주세요.")
 	}
-	if in.Command == "" && in.ReplyID > 0 {
+	if !shared && in.Command == "" && in.ReplyID > 0 {
 		known, e := i.db.KnownReply(in)
 		if e != nil {
 			return e

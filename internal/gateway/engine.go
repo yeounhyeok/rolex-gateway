@@ -26,6 +26,7 @@ type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
 	harness    *harness
+	yolo       bool
 	Download   func(context.Context, string) ([]byte, error)
 	history    *privateHistory
 	local      *LocalTools
@@ -86,6 +87,17 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if g.admit != nil && !g.admit(in.Scope) {
 		return store.Action{}, telegram.Denied
 	}
+	// A direct reply to the shared bot can predate ROLEX or belong to Hermes.
+	// Keep the addressed request, never inherit a foreign job or quoted text.
+	if g.yolo && in.Scope.Access == "research-owner" && in.Command == "" && in.ReplyID > 0 {
+		known, err := g.db.KnownReply(in)
+		if err != nil {
+			return store.Action{}, err
+		}
+		if !known {
+			in.ReplyID = 0
+		}
+	}
 	if in.Command == "/skill" && g.prepare == nil {
 		return store.Action{}, telegram.Denied
 	}
@@ -95,7 +107,13 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if in.Command == "/status" && in.Text == "" && g.live != nil {
 		in.Reply = "ROLEX · Telegram 직접 수신 · 설정 모델 " + g.Model()
 	}
-	if in.Reply != "" && g.harness != nil {
+	if in.Reply != "" && g.yolo {
+		in.Reply += "\nYOLO 기본 · 셸 실행 · 파일 읽기 및 수정"
+	}
+	if in.Reply != "" && g.yolo && in.Scope.Access == "research-owner" {
+		in.Reply += "\nResearch Library 617 · 같은 토픽의 이전 답변과 연구 스킬 · 최종 답변 공개"
+	}
+	if in.Reply != "" && g.harness != nil && in.Scope.Profile == "main" {
 		in.Reply += "\n로컬 자료 검색 · 기존 대화, 스킬, 홈랩 문서"
 	}
 	if in.Command == "/model" {
@@ -279,7 +297,7 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 		return e
 	}
 	if !g.AudienceOK(ctx, d.Scope) {
-		d.Body = "개인 포럼 참여자를 확인할 수 없어 답변을 보호했습니다. DM에서 다시 요청해 주세요."
+		d.Body = "포럼 이용 권한을 확인할 수 없어 답변을 보호했습니다. DM에서 다시 요청해 주세요."
 	}
 	if d.Command == "/history" && !g.renderHistory(ctx, &d) {
 		return g.db.CompleteDelivery(d, 0, true)

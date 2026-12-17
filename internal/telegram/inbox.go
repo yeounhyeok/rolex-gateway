@@ -29,9 +29,12 @@ type File struct {
 	MIME string `json:"mime_type"`
 }
 type Message struct {
-	Caption                                 string `json:"caption"`
-	Photo                                   []File `json:"photo"`
-	Document                                *File  `json:"document"`
+	ForwardOrigin                           json.RawMessage `json:"forward_origin"`
+	ViaBot                                  *User           `json:"via_bot"`
+	CaptionEntities                         []Entity        `json:"caption_entities"`
+	Caption                                 string          `json:"caption"`
+	Photo                                   []File          `json:"photo"`
+	Document                                *File           `json:"document"`
 	Voice, Video, Audio, Sticker, Animation json.RawMessage
 	FileID, FileType                        string `json:"-"`
 	ID                                      int64  `json:"message_id"`
@@ -93,6 +96,14 @@ func mention(m *Message, bot string) bool {
 		}
 	}
 	return false
+}
+
+// AddressedTo excludes automatic replies to the forum topic starter.
+func (m *Message) AddressedTo(bot string, id int64) bool {
+	if m.Reply != nil && m.Reply.From.Bot && m.Reply.From.ID == id && m.Reply.Chat.ID == m.Chat.ID && (!m.Topic || m.Reply.ID != m.Thread) {
+		return true
+	}
+	return mention(m, bot)
 }
 func (p Policy) Admit(u Update) (Input, error) {
 	var in Input

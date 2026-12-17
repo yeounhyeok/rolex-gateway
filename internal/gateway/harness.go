@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"rolex/internal/continuity"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
@@ -12,44 +13,60 @@ import (
 )
 
 type harness struct {
-	lib   *continuity.Library
-	guard func(context.Context) bool
+	lib, research *continuity.Library
+	guards        map[int64]func(context.Context) bool
 }
 
-// AttachHarness is opt-in. A shared profile has neither a reader nor a library.
-func (g *Engine) AttachHarness(lib *continuity.Library, topics map[telegram.Scope]string, guard func(context.Context) bool) error {
-	if g.history == nil || lib == nil || guard == nil || g.harness != nil {
+// Research has its own skill library. Its group history never grants a general lookup.
+func (g *Engine) AttachHarness(lib *continuity.Library, topics map[telegram.Scope]string, guards map[int64]func(context.Context) bool) error {
+	if g.history == nil || lib == nil || guards == nil || g.harness != nil {
 		return telegram.Denied
 	}
 	r := &g.history.reader
 	groups := make(map[telegram.Scope]bool)
 	for s := range topics {
-		if s.Kind != "topic" || s.Thread <= 0 || s.Chat >= 0 || s.Profile != "main" || s.Sender != r.Owner.Sender || s.Bot != r.Owner.Bot || !g.policy().Allows(s, true) {
+		if s.Kind != "topic" || s.Thread <= 0 || s.Chat >= 0 || guards[s.Chat] == nil || s.Sender != r.Owner.Sender || s.Bot != r.Owner.Bot || !g.policy().Allows(s, true) {
 			return telegram.Denied
 		}
-		groups[s] = true
+		if s.Profile == "main" {
+			groups[s] = true
+		} else if s.Profile != "research-library-617" || s.Access != "research-owner" || s.Workspace != "research" {
+			return telegram.Denied
+		}
 	}
 	r.Groups = groups
-	g.harness = &harness{lib, guard}
+	g.harness = &harness{lib: lib, guards: guards, research: &continuity.Library{Hermes: filepath.Join(r.Home, "profiles", "research-library-617"), Repo: lib.Repo}}
 	return nil
 }
 func (g *Engine) AudienceOK(ctx context.Context, s telegram.Scope) bool {
 	if g.harness == nil || s.Kind == "dm" {
 		return true
 	}
-	return s.Kind == "topic" && g.harness.guard(ctx)
+	guard := g.harness.guards[s.Chat]
+	return s.Kind == "topic" && guard != nil && g.policy().Allows(s, true) && guard(ctx)
 }
 
 func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	if g.harness == nil || t.Command == "/skill" {
 		return
 	}
-	result := g.harness.lib.Lookup(query)
+	lib := g.harness.lib
+	reader := g.history.reader
+	if t.Scope.Profile != "main" {
+		if t.Scope.Profile != "research-library-617" || t.Scope.Access != "research-owner" {
+			return
+		}
+		lib = g.harness.research
+		// The exact scope must also exist in the legacy routing manifest.
+		reader.Groups = map[telegram.Scope]bool{t.Scope: true}
+		query = strings.ReplaceAll(query, "@"+t.Scope.Bot, "")
+	}
+	result := lib.Lookup(query)
 	if !result.Local && len([]rune(query)) <= 90 {
 		for _, word := range []string{"그럼", "그거", "이거", "기존", "그렇게", "아까", "거기", "이어서", "계속", "다시", "앞에서", "해당", "방금"} {
 			if strings.Contains(query, word) {
 				if prev := g.db.PreviousQuestion(*t); prev != "" {
-					old := g.harness.lib.Lookup(prev)
+					old := lib.Lookup(prev)
 					if old.Local {
 						result = old
 					}
@@ -63,7 +80,7 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	}
 	history := "none"
 	// Previous tasks and current jobs must not share implicit history.
-	if g.db.CanRecall(*t) && (t.Scope == g.history.reader.Owner || g.history.reader.Groups[t.Scope]) {
+	if g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
 		terms := make([]string, 0, 5)
 		for _, w := range result.Terms {
 			if len(w) >= 3 {
@@ -75,7 +92,7 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 		}
 		if len(terms) > 0 {
 			sub, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			lines, e := g.history.reader.PriorAnswers(sub, t.Scope, terms)
+			lines, e := reader.PriorAnswers(sub, t.Scope, terms)
 			cancel()
 			if e != nil {
 				history = "unavailable"

@@ -74,7 +74,7 @@ func (s *Store) MediaFailure(t Turn) error {
 }
 
 func (s *Store) ForumUnavailable(t Turn) error {
-	return s.reject(t, "개인 포럼의 참여자를 확인할 수 없어 요청을 보류했습니다. DM에서 다시 요청해 주세요.")
+	return s.reject(t, "포럼 이용 권한을 확인할 수 없어 요청을 보류했습니다. DM에서 다시 요청해 주세요.")
 }
 
 // Recall terms stay in process. Never splice an earlier instruction into a new turn.

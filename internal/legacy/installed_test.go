@@ -14,7 +14,7 @@ func TestInstalledTopic(t *testing.T) {
 		t.SkipNow()
 	}
 	h, _ := os.UserHomeDir()
-	var cfg struct{ Owner, Group, BotID int64 }
+	var cfg struct{ Owner, Group, Research, BotID int64 }
 	b, e := os.ReadFile(filepath.Join(h, ".rolex/telegram.json"))
 	if e != nil || json.Unmarshal(b, &cfg) != nil {
 		t.Fatal("config")
@@ -28,5 +28,18 @@ func TestInstalledTopic(t *testing.T) {
 	t.Log("verified matching lines", len(hits), e)
 	if len(hits) == 0 || e != nil {
 		t.Fail()
+	}
+
+	s.Chat = cfg.Research
+	s.Profile, s.Workspace, s.Access = "research-library-617", "research", "research-owner"
+	p.Chats[s.Chat] = telegram.Rule{Users: users, Profile: s.Profile, Workspace: s.Workspace, Access: s.Access}
+	for _, thread := range []int64{326, 456, 470} {
+		s.Thread = thread
+		r.Groups[s] = true
+		hits, e = r.PriorAnswers(context.Background(), s, []string{"e-Advisor", "연구", "모델", "프로젝트"})
+		t.Log("research topic", thread, "matches", len(hits), e)
+		if e != nil || len(hits) == 0 {
+			t.Fail()
+		}
 	}
 }

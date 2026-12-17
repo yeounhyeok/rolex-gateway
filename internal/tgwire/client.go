@@ -158,6 +158,9 @@ func (c *Client) Send(ctx context.Context, d store.Delivery) (int64, error) {
 		return 0, errors.New("invalid Telegram delivery")
 	}
 	body := s.Destination() // General (thread 1) intentionally has no numeric target
+	if s.Access == "research-owner" {
+		body["link_preview_options"] = map[string]bool{"is_disabled": true}
+	}
 	if d.Command == "/history" {
 		if c.botID <= 0 || s.Kind != "dm" || s.Chat != s.Sender || d.Job != 0 || d.ProgressID != 0 {
 			return 0, errResponse

@@ -13,10 +13,11 @@ import (
 
 // PriorAnswers is deliberately separate from direct history lookup: a forum
 // key without an author cannot identify the author of a user message. Only
-// completed assistant answers already visible in the very same owner forum
-// topic qualify. This path cannot select a shared profile or a different DM.
+// completed assistant answers in the same owner-bound topic qualify.
+// Hermes keeps shared routing in the main DB and messages in the profile DB.
 func (r Reader) PriorAnswers(ctx context.Context, s telegram.Scope, terms []string) ([]string, error) {
-	if !r.allows(s) || s.Profile != "main" || s != r.Owner && (s.Kind != "topic" || s.Thread <= 0 || !r.Groups[s]) {
+	research := s.Profile == "research-library-617" && s.Access == "research-owner" && s.Kind == "topic" && s.Workspace == "research"
+	if !r.allows(s) || (s.Profile != "main" && !research) || s != r.Owner && (s.Kind != "topic" || s.Thread <= 0 || !r.Groups[s]) {
 		return nil, telegram.Denied
 	}
 	dir := r.Home
@@ -35,7 +36,7 @@ func (r Reader) PriorAnswers(ctx context.Context, s telegram.Scope, terms []stri
 	if s.Kind == "topic" {
 		thread = strconv.FormatInt(s.Thread, 10)
 		sender = ""
-		key = "agent:main:telegram:group:" + chat + ":" + thread
+		key = "agent:" + s.Profile + ":telegram:group:" + chat + ":" + thread
 	}
 	var v telegram.Route
 	for _, rec := range manifest.Routes {
@@ -62,7 +63,10 @@ func (r Reader) PriorAnswers(ctx context.Context, s telegram.Scope, terms []stri
 	if e != nil || json.Unmarshal(idx, &entries) != nil || !match(entries[key]) {
 		return nil, telegram.Denied
 	}
-	db, e := open(r.path("main"))
+	if !regular(r.path(s.Profile), 0) {
+		return nil, telegram.Denied
+	}
+	db, e := open(r.path(s.Profile))
 	if e != nil {
 		return nil, e
 	}
@@ -73,7 +77,18 @@ func (r Reader) PriorAnswers(ctx context.Context, s telegram.Scope, terms []stri
 	}
 	defer tx.Rollback()
 	var route []byte
-	if tx.QueryRowContext(ctx, "SELECT entry_json FROM gateway_routing WHERE session_key=?", key).Scan(&route) != nil || !match(route) || !verified(ctx, tx, v, key, s) {
+	const query = "SELECT min(entry_json) FROM gateway_routing WHERE session_key=? HAVING count(*)=1"
+	if research {
+		router, err := open(r.path("main"))
+		if err != nil {
+			return nil, err
+		}
+		defer router.Close()
+		e = router.QueryRowContext(ctx, query, key).Scan(&route)
+	} else {
+		e = tx.QueryRowContext(ctx, query, key).Scan(&route)
+	}
+	if e != nil || !match(route) || !verified(ctx, tx, v, key, s) {
 		return nil, telegram.Denied
 	}
 	rows, e := tx.QueryContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='assistant' AND active=1 AND compacted=0 AND observed=0 AND _compressed_summary=0 AND display_kind IS NULL AND finish_reason='stop' AND tool_calls IS NULL AND tool_call_id IS NULL AND tool_name IS NULL AND tool_call_uid IS NULL AND tool_call_uids IS NULL AND typeof(content)='text' AND length(content) BETWEEN 1 AND 6000 ORDER BY id DESC LIMIT 32`, v.Legacy)

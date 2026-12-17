@@ -1,4 +1,4 @@
-"""Manage commands only in the owner's DM and the owner's forum."""
+"""Manage commands for the owner, with a member-specific scope in the shared forum."""
 import json
 import os
 import sys
@@ -15,8 +15,11 @@ root=Path.home()/'.rolex'
 cfg=json.loads((root/'telegram.json').read_text())
 token=cfg['Token']
 os.umask(0o077)
-for name in ('Owner','Group'):
-    scope=json.dumps({'type':'chat','chat_id':cfg[name]})
+for name in ('Owner','Group','Research'):
+    target={'type':'chat','chat_id':cfg[name]}
+    if name=='Research':
+        target.update(type='chat_member',user_id=cfg['Owner'])
+    scope=json.dumps(target)
     before=api(token,'getMyCommands',scope=scope)
     backup=root/('commands-before-'+name+'.json')
     if '--install' in sys.argv and not backup.exists():

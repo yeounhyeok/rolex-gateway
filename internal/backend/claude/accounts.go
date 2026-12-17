@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,7 +27,19 @@ type Pair struct {
 }
 
 func (c Config) env() []string {
-	return []string{"HOME=" + c.Home, "CLAUDE_CONFIG_DIR=" + filepath.Join(c.Home, ".claude"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
+	home, path := c.Home, "/usr/local/bin:/usr/bin:/bin"
+	if c.ownerHome != "" {
+		home = c.ownerHome
+		path = filepath.Join(home, ".local/bin") + ":" + path + ":/usr/local/sbin:/usr/sbin:/sbin"
+	}
+	env := []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(c.Home, ".claude"), "PATH=" + path, "LANG=C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
+	if c.ownerHome != "" {
+		runtime := "/run/user/" + strconv.Itoa(os.Geteuid())
+		if os.Getenv("XDG_RUNTIME_DIR") == runtime {
+			env = append(env, "XDG_RUNTIME_DIR="+runtime)
+		}
+	}
+	return env
 }
 func privateDir(dir string, create bool) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
@@ -152,14 +165,23 @@ func (p Pair) Open(ctx context.Context, id Identity, model, prompt, native strin
 	return p.OpenScoped(ctx, id, model, prompt, native, resume, false)
 }
 func (p Pair) OpenScoped(ctx context.Context, id Identity, model, prompt, native string, resume, ownerTools bool) (*Client, error) {
-	return p.open(ctx, id, model, prompt, native, resume, ownerTools, false, false)
+	return p.open(ctx, id, model, prompt, native, resume, ownerTools, false, false, "")
 }
 
 // OpenAgent is for the exact owner scope only (checked by the caller before the policy snapshot).
 func (p Pair) OpenAgent(ctx context.Context, id Identity, model, prompt, native string, resume, forum bool) (*Client, error) {
-	return p.open(ctx, id, model, prompt, native, resume, false, true, forum)
+	return p.open(ctx, id, model, prompt, native, resume, false, true, forum, "")
 }
-func (p Pair) open(ctx context.Context, id Identity, model, prompt, native string, resume, ownerTools, agent, forum bool) (*Client, error) {
+
+// OpenOwner uses the service user's home while keeping the pinned login and native session directory.
+func (p Pair) OpenOwner(ctx context.Context, id Identity, model, prompt, native string, resume bool) (*Client, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) || home == "/" || os.Geteuid() == 0 {
+		return nil, ErrAccount
+	}
+	return p.open(ctx, id, model, prompt, native, resume, false, true, false, home)
+}
+func (p Pair) open(ctx context.Context, id Identity, model, prompt, native string, resume, ownerTools, agent, forum bool, ownerHome string) (*Client, error) {
 	for i, entry := range p.IDs {
 		if id == entry && id.Fingerprint != "" {
 			c := p.profiles[i]
@@ -176,6 +198,7 @@ func (p Pair) open(ctx context.Context, id Identity, model, prompt, native strin
 				return nil, ErrAccount
 			}
 			c.Forum = forum
+			c.ownerHome = ownerHome
 			c.LocalOnly = LocalOnly(ctx)
 			c.Prompt = prompt
 			c.Model = model
