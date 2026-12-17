@@ -3,13 +3,13 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"rolex/internal/backend"
 )
 
 // Immutable account snapshots. A missing percentage is not zero utilization.
 type Candidate struct {
 	Slot, Hash string
-	Percent    int
-	Known      bool
+	backend.Load
 }
 
 var NoAccount = errors.New("native account assignment unavailable")
@@ -21,7 +21,7 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 		return NoAccount
 	}
 	for _, c := range pair {
-		if c.Known && (c.Percent < 0 || c.Percent > 100) {
+		if c.Known && !(0 <= c.Other && c.Other <= c.Peak && c.Peak <= 100) {
 			return NoAccount
 		}
 	}
@@ -58,7 +58,7 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 				chosen = x
 			}
 		}
-		if chosen.Slot == "" {
+		if chosen.Slot == "" || (t.Job > 0 && chosen.Exhausted()) {
 			return NoAccount
 		}
 		if t.Backend == "claude" && t.Job == 0 {
@@ -77,19 +77,15 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 		if opened || t.Resume {
 			return NoAccount
 		}
-		chosen = a
-		if a.Known && a.Percent == 100 && b.Known && b.Percent == 100 {
+		switch {
+		case a.Exhausted() && b.Exhausted():
 			return NoAccount
-		}
-		if a.Known && a.Percent == 100 {
-			chosen = b
-		} else if b.Known && b.Percent == 100 {
+		case a.PreferTo(b.Load):
 			chosen = a
-		} else if a.Known && b.Known && a.Percent != b.Percent {
-			if b.Percent < a.Percent {
-				chosen = b
-			}
-		} else {
+		case b.PreferTo(a.Load):
+			chosen = b
+		default:
+			chosen = a
 			var last string
 			e = tx.QueryRow(`SELECT slot FROM new_assignments ORDER BY seq DESC LIMIT 1`).Scan(&last)
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -136,13 +132,11 @@ func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) erro
 	if t.Alternate {
 		current, spare = spare, current
 	}
-	if current.Known {
-		if current.Percent >= 100 && spare.Known && spare.Percent >= 100 {
-			return NoAccount
-		}
-		if current.Percent >= 100 || (spare.Known && current.Percent-spare.Percent >= 10) {
-			t.Alternate = !t.Alternate
-		}
+	if current.Exhausted() && spare.Exhausted() {
+		return NoAccount
+	}
+	if current.Exhausted() || (current.Known && spare.Known && current.Peak-spare.Peak >= 10) {
+		t.Alternate = !t.Alternate
 	}
 	if t.Alternate {
 		if _, e := tx.Exec("INSERT OR IGNORE INTO alternate_account VALUES(?,?,?)", t.Native, other.Slot, other.Hash); e != nil {

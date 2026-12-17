@@ -211,7 +211,7 @@ func relay() error {
 		}
 	}
 	usage := new(claude.UsageCache)
-	g, e := gateway.NewOwnerAgent(db, current, profile, pair, liveModel, usage.Percent)
+	g, e := gateway.NewOwnerAgent(db, current, profile, pair, liveModel, usage.Snapshot)
 	if e != nil {
 		return e
 	}
@@ -240,8 +240,12 @@ func relay() error {
 		for ctx.Err() == nil {
 			pair.RefreshUsage(ctx, usage)
 			count := 0
-			for _, id := range pair.IDs {
-				if _, ok := usage.Percent(id); ok {
+			loads := usage.Snapshot(pair.IDs)
+			if err := writeCronOrder(root, pair.IDs, loads); err != nil {
+				fmt.Fprintln(os.Stderr, "Claude cron order unavailable")
+			}
+			for _, load := range loads {
+				if load.Known {
 					count++
 				}
 			}

@@ -97,11 +97,27 @@ def environment():
                 XDG_RUNTIME_DIR=f'/run/user/{os.getuid()}')
 
 
+def account_order():
+    default = ('Claude-2-new', 'Claude-1-new')
+    try:
+        data = json.loads((ROOT/'claude-order.json').read_bytes())
+        slots = data['slots']
+        if (isinstance(slots, list) and len(slots) <= 2 and all(s in default for s in slots)
+                and len(set(slots)) == len(slots) and 0 < data['expires'] - time.time() <= 150):
+            return tuple(slots)
+    except (KeyError, OSError, ValueError, TypeError):
+        pass
+    return default
+
+
 @contextlib.contextmanager
 def account():
     deadline = time.monotonic() + 660
     while time.monotonic() < deadline:
-        for slot in ('Claude-2-new', 'Claude-1-new'):
+        slots = account_order()
+        if not slots:
+            raise RuntimeError('both Claude subscriptions exhausted')
+        for slot in slots:
             base = ROOT / 'accounts' / slot
             with (base / 'worker.lease').open('a') as lease:
                 try:

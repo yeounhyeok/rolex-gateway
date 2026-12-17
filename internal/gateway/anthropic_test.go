@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"path/filepath"
+	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/session"
@@ -99,7 +100,13 @@ func TestBalanceAndProviderHistory(t *testing.T) {
 		cacheKeys = append(cacheKeys, v.SourceKey("skill:test"))
 		return nil
 	}
-	g.dual(telegram.Scope{Sender: 42, Bot: policy().Bot}, ids, func(id claude.Identity) (int, bool) { return usage[id.Name], true })
+	g.dual(telegram.Scope{Sender: 42, Bot: policy().Bot}, ids, func(ids [2]claude.Identity) [2]backend.Load {
+		var loads [2]backend.Load
+		for i, id := range ids {
+			loads[i] = backend.Load{Peak: float64(usage[id.Name]), Known: true}
+		}
+		return loads
+	})
 	run := func(n int64, q string) store.Delivery {
 		input(t, g, update(n, q))
 		if !strings.HasPrefix(q, "/backend") {

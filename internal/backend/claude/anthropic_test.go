@@ -5,6 +5,7 @@ import (
 	guuid "github.com/google/uuid"
 	"os"
 	"path/filepath"
+	"rolex/internal/backend"
 	"slices"
 	"strings"
 	"testing"
@@ -12,20 +13,22 @@ import (
 )
 
 func TestUsageWindows(t *testing.T) {
-	small, large, full := 4.0, 80.0, 100.0
+	small, large, full := 4.5, 80.0, 100.0
 	now := time.Now()
 	for _, tc := range []struct {
-		l       Limits
-		percent int
-		valid   bool
+		l    Limits
+		want backend.Load
 	}{
-		{Limits{}, 0, false},
-		{Limits{window{&small, nil}, window{&large, nil}}, 4, true},
-		{Limits{window{&small, nil}, window{&full, nil}}, 100, true},
-		{Limits{window{&small, &now}, window{&full, nil}}, 0, false},
+		{Limits{}, backend.Load{}},
+		{Limits{window{&small, nil}, window{&large, nil}}, backend.Load{Peak: 80, Other: 4.5, Known: true}},
+		{Limits{window{&large, nil}, window{&small, nil}}, backend.Load{Peak: 80, Other: 4.5, Known: true}},
+		{Limits{window{&small, nil}, window{&full, nil}}, backend.Load{Peak: 100, Other: 4.5, Known: true}},
+		{Limits{window{&small, &now}, window{&full, nil}}, backend.Load{Peak: 100, Known: true}},
+		{Limits{window{&full, nil}, window{}}, backend.Load{Peak: 100, Known: true}},
+		{Limits{window{&small, nil}, window{&full, &now}}, backend.Load{Peak: 4.5}},
 	} {
-		if n, ok := tc.l.Percent(now); ok != tc.valid || n != tc.percent {
-			t.Fatal(n, ok)
+		if got := tc.l.load(now); got != tc.want {
+			t.Fatal(got, tc.want)
 		}
 	}
 }
@@ -93,4 +96,30 @@ func TestInstalledAnthropic(t *testing.T) {
 		t.Fatal("minimal API check failed", e)
 	}
 	t.Log("API confirmed", answer.Model)
+}
+
+func TestRankBothWindows(t *testing.T) {
+	limits := func(session, week float64) Limits { return Limits{window{&session, nil}, window{&week, nil}} }
+	ids := [2]Identity{{Name: "A"}, {Name: "B"}}
+	for _, tc := range []struct {
+		a, b Limits
+		want int
+	}{
+		{limits(5, 90), limits(30, 40), 1},
+		{limits(40, 30), limits(95, 10), 0},
+		{limits(12, 10), limits(5, 12), 1},
+		{limits(60, 5), limits(60, 20), 0},
+		{limits(12, 10), limits(10, 12), -1},
+		{limits(100, 4), limits(99, 99), 1},
+		{limits(1, 100), Limits{}, 1},
+		{Limits{}, limits(1, 3), -1},
+	} {
+		u := UsageCache{values: map[Identity]Limits{ids[0]: tc.a, ids[1]: tc.b}}
+		q := u.Snapshot(ids)
+		for i := range q {
+			if q[i].PreferTo(q[1-i]) != (tc.want == i) {
+				t.Fatal("unexpected account preference", q, tc.want)
+			}
+		}
+	}
 }

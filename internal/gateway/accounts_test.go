@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
 	"rolex/internal/continuity"
 	"rolex/internal/session"
@@ -82,7 +83,13 @@ func TestDualPinAndDrift(t *testing.T) {
 		g.dual(owner, ids, q)
 		return g
 	}
-	g := start(func(id claude.Identity) (int, bool) { return cost[id.Name], true })
+	g := start(func(ids [2]claude.Identity) [2]backend.Load {
+		var loads [2]backend.Load
+		for i, id := range ids {
+			loads[i] = backend.Load{Peak: float64(cost[id.Name]), Known: true}
+		}
+		return loads
+	})
 	defer func() { g.Close() }()
 	run := func(i int64, text string) string {
 		input(t, g, update(i, text))

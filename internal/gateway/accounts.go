@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/continuity"
@@ -13,7 +14,7 @@ import (
 )
 
 // Quota reads cached percentages only, without doing I/O on a request.
-type Quota func(claude.Identity) (percent int, known bool)
+type Quota func([2]claude.Identity) [2]backend.Load
 
 func NewDual(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
 	return NewDualScoped(db, policy, profile, pair, model, quota, false)
@@ -122,11 +123,12 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 			return nil
 		}
 		var choices [2]store.Candidate
+		var loads [2]backend.Load
+		if quota != nil && (!t.Resume || g.yolo) {
+			loads = quota(ids)
+		}
 		for i, id := range ids {
-			choices[i] = store.Candidate{Slot: id.Name, Hash: id.Fingerprint}
-			if quota != nil && (!t.Resume || g.yolo) {
-				choices[i].Percent, choices[i].Known = quota(id)
-			}
+			choices[i] = store.Candidate{Slot: id.Name, Hash: id.Fingerprint, Load: loads[i]}
 		}
 		e := g.db.Pin(t, choices)
 		if errors.Is(e, store.NoAccount) {

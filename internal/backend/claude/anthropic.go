@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"rolex/internal/backend"
 	"slices"
 	"strings"
 	"sync"
@@ -159,16 +160,18 @@ type Limits struct {
 	Week    window `json:"seven_day"`
 }
 
-func (l Limits) Percent(now time.Time) (int, bool) {
-	for _, w := range []window{l.Session, l.Week} {
-		if w.Utilization == nil || *w.Utilization < 0 || *w.Utilization > 100 || w.ResetsAt != nil && !w.ResetsAt.After(now) {
-			return 0, false
-		}
+func (w window) percent(now time.Time) (float64, bool) {
+	if w.Utilization == nil || !(*w.Utilization >= 0 && *w.Utilization <= 100) || w.ResetsAt != nil && !w.ResetsAt.After(now) {
+		return 0, false
 	}
-	if *l.Week.Utilization >= 100 {
-		return 100, true
-	}
-	return int(*l.Session.Utilization), true
+	return *w.Utilization, true
+}
+
+func (l Limits) load(now time.Time) backend.Load {
+	a, aOK := l.Session.percent(now)
+	b, bOK := l.Week.percent(now)
+	// A confirmed cap is binding even when the other reading is stale.
+	return backend.Load{Peak: max(a, b), Other: min(a, b), Known: aOK && bOK || a == 100 || b == 100}
 }
 
 type UsageCache struct {
@@ -176,23 +179,28 @@ type UsageCache struct {
 	values map[Identity]Limits
 }
 
-func (u *UsageCache) Percent(id Identity) (int, bool) {
+// Compare both accounts at one instant, even across a concurrent refresh.
+func (u *UsageCache) Snapshot(ids [2]Identity) [2]backend.Load {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	return u.values[id].Percent(time.Now())
+	now := time.Now()
+	return [2]backend.Load{u.values[ids[0]].load(now), u.values[ids[1]].load(now)}
 }
 
 func (u *UsageCache) Summary(ids [2]Identity) string {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
+	now := time.Now()
+	format := func(w window) string {
+		if v, ok := w.percent(now); ok {
+			return fmt.Sprintf("%g%%", v)
+		}
+		return "미확인"
+	}
 	var lines []string
 	for i, id := range ids {
 		l := u.values[id]
-		if _, ok := l.Percent(time.Now()); ok {
-			lines = append(lines, fmt.Sprintf("Claude %d · 5시간 %.0f%% · 주간 %.0f%%", i+1, *l.Session.Utilization, *l.Week.Utilization))
-		} else {
-			lines = append(lines, fmt.Sprintf("Claude %d · 사용률 미확인", i+1))
-		}
+		lines = append(lines, fmt.Sprintf("Claude %d · 5시간 %s · 주간 %s", i+1, format(l.Session), format(l.Week)))
 	}
 	return strings.Join(lines, "\n")
 }

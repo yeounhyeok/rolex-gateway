@@ -20,6 +20,20 @@ class CronTest(unittest.TestCase):
                         next_run_at=self.anchor.isoformat(), monitor_script='backup.sh',
                         monitor_state=dict(last_output_hash=hashlib.sha256(b'OK').hexdigest()))
 
+    def test_account_order(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(rc, 'ROOT', Path(d)):
+            first, second = 'Claude-1-new', 'Claude-2-new'
+            path = Path(d)/'claude-order.json'
+            self.assertEqual(rc.account_order(), (second, first))
+            for slots in ([first, second], [first], []):
+                rc.save(path, dict(slots=slots, expires=rc.time.time()+100))
+                self.assertEqual(rc.account_order(), tuple(slots))
+            with self.assertRaisesRegex(RuntimeError, 'exhausted'), rc.account():
+                self.fail('capped account was selected')
+            for slots, expiry in ((['../other'], 100), ([first], -1)):
+                rc.save(path, dict(slots=slots, expires=rc.time.time()+expiry))
+                self.assertEqual(rc.account_order(), (second, first))
+
     def test_calendar(self):
         self.assertEqual(rc.calendar(self.job), ('*-*-* *:04/30:02 Asia/Seoul', 1800))
         self.assertFalse(rc.claim(self.job,self.anchor-timedelta(seconds=1)))
