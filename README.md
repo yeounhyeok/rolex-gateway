@@ -11,7 +11,7 @@
 - Research Library 617의 모든 토픽에서 소유자와 등록된 사람 2명, 봇 2명의 요청을 ROLEX가 직접 실행합니다. 사람은 멘션과 답장, 명령을 받습니다. 봇은 명시적 ROLEX 멘션이나 대상 지정 명령만 받습니다. 봇의 ⏳ 작업 중 알림은 무시하고 같은 글의 태그된 최종 수정본은 처리합니다. 봇은 명령에 대상 이름을 붙이세요. 예를 들어 `/status@hermes_rolex_bot`입니다. 일반 대화는 같은 토픽의 참고 자료로만 보관합니다. 다른 봇 대상 명령은 실행하지 않습니다. [Telegram 봇 간 통신 설정](https://core.telegram.org/bots/features#bot-to-bot-communication)에 따라 봇이 보낸 메시지가 전달되지 않을 수 있습니다. 같은 토픽에서 봇의 연속 호출은 최대 3회이며 연쇄 호출 사이에 8초, 동일 봇은 25초를 둡니다. 사람이 다시 요청하면 연속 횟수를 초기화합니다.
 - 등록된 발신자 모두 같은 페르소나와 도구, 모델 선택, 개인 노트 검색을 사용합니다. **그룹 멤버와 봇도 서버 사용자 권한으로 파일을 읽고 변경하며 셸을 실행할 수 있습니다.** 접근할 수 있는 자격 증명과 개인 자료도 이 권한에 포함됩니다. 발신자·토픽별 세션 분리는 운영체제 권한을 제한하지 않습니다. 선택한 발췌는 Claude 또는 Codex에 전송되며 답변과 진행 내용은 그룹에서 볼 수 있습니다.
 - 공동연구 포럼은 소유자의 관리자 자격과 등록 발신자의 현재 멤버십, 계정 유형을 대조합니다. 일반 대화에서는 도구 이름과 작성 중인 문장을 표시한 뒤 같은 메시지를 최종 답변으로 교체합니다. 연속된 도구는 횟수로 묶고 인수와 원본 로그는 제외합니다. 주요 인증 정보 패턴이 포함된 답변을 숨기지만 모든 민감한 내용을 식별할 수는 없습니다.
-- ROLEX가 Telegram 대화와 예약 알림을 담당합니다. 중복 방지를 위해 과거 research_queue의 업데이트 번호만 확인합니다. Hermes의 Telegram·Discord 어댑터를 끄고 API와 웹훅은 유지했습니다. `50-rolex.conf`는 이전 수신기의 네트워크 폴링을 차단합니다. `60-rolex-api.conf`는 서비스 시작 시 로컬 환경 파일을 갱신한 직후 Discord 설정을 제거합니다. Vaultwarden 원본과 Discord 쪽 토큰은 변경하지 않습니다.
+- ROLEX가 Telegram 대화와 예약 알림을 담당합니다. 중복 방지를 위해 과거 research_queue의 업데이트 번호만 확인합니다. Hermes의 Telegram·Discord 어댑터를 끄고 API와 웹훅은 유지했습니다. `50-rolex.conf`는 Telegram·Discord가 꺼져 있고 API가 지정된 사설 주소에 설정된 경우에만 호환 서비스를 시작합니다. 옛 릴레이와 임시 큐는 사용하지 않습니다. Vaultwarden 원본과 Discord 쪽 토큰은 변경하지 않습니다.
 - Claude 구독 로그인 2개, Codex 로그인 1개와 별도의 Anthropic API 키를 사용합니다. Codex는 스레드별로 프로세스를 분리합니다. 유휴 세션은 최대 10분 동안 유지합니다.
 - 기본 실행기는 Claude Code입니다. 기본 모델은 Claude Sonnet 5.5이고 추론 강도는 지원하는 모델에서 high입니다. 새 선택은 프로필·채팅·토픽·발신자 범위로 SQLite에 저장합니다. 기존 작업은 시작 시점의 실행기와 모델로 이어집니다. 새 세션은 로그인 지문을 매번 검증합니다. 예약 작업은 기존처럼 worker.lease 단독 잠금을 사용합니다.
 - DM, 개인 포럼, 공동연구 그룹과 독립 작업이 총 7개의 실행 자리를 공유합니다. 종류별 예약이나 계정별 동시 실행 제한 없이 실행 가능한 요청을 접수 순서대로 처리합니다. 같은 발신자·토픽의 일반 대화와 동일한 작업 ID 안에서는 순서를 유지합니다. 같은 대화에서 따로 실행할 작업은 `/job 요청`을 사용하세요. 서로 다른 작업이 같은 파일을 동시에 수정하지 않도록 주의하세요.
@@ -106,7 +106,8 @@ systemctl --user list-timers 'rolex-cron*'
 systemctl --user status rolex.service rolex-keepalive.timer --no-pager
 journalctl --user -u rolex.service -n 40 --no-pager
 ./bin/direct schedule-audit ~/.hermes
-python3 -B deploy/research.py test
+python3 -B deploy/check_cron.py
+/usr/bin/python3 -I -B ~/.rolex/legacy_env.py verify
 python3 -B deploy/members.py
 python3 -B deploy/menus.py
 ```
@@ -119,29 +120,43 @@ python3 -B deploy/menus.py
 
 ## ROLEX 예약 작업
 
-2026년 12월 17일 KST에 활성 작업 7개를 systemd 사용자 타이머로 옮겼습니다. `rolex.service`의 재시작은 타이머에 영향을 주지 않습니다. 기존의 완료·일시정지 작업은 그대로 보관합니다.
+2026년 12월 17일 KST에 기존 7개를 systemd 사용자 타이머로 옮겼습니다. 종료가 확인된 AudioMuse 전체 분석 감시와 v5 step10은 설정을 보존하고 자동 실행을 해제했습니다. 현재 예약 작업은 5개입니다. `rolex.service`의 재시작은 타이머에 영향을 주지 않습니다. 기존의 완료·일시정지 작업은 그대로 보관합니다.
 
 | 작업 | 한국 시간 기준 | 알림 토픽 |
 | --- | --- | --- |
 | Vaultwarden 세션 유지 | 10분마다 | 8 |
-| AudioMuse 분석 감시 | 10분마다 | 7 |
-| v5 step10 점검 | 30분마다 | 12927 |
 | OCI 비용 감시 | 매일 09시 | 일반 |
 | Watchtower 확인 | 토요일 19시 | 199 |
 | 홈랩 주간 백업 | 일요일 04시 | 7 |
 | n4000 업데이트 보고 | 일요일 05시 20분 | 7 |
 
 - 실행기는 `~/.rolex/rolex_cron.py`이고 일정과 상태는 권한 0600의 `~/.rolex/cron/*.json`에 보관합니다. 작업별 `rolex-cron@<id>.timer`가 같은 ID의 서비스를 실행합니다. 작업 시작 전에 다음 시각을 저장하므로 실패 직후 같은 회차를 재실행하지 않습니다. 서버가 꺼져 여러 회차가 지났을 때는 한 번만 실행합니다.
-- 스크립트 전용 작업 세 개는 모델을 호출하지 않습니다. 백업·OCI·AudioMuse는 출력 해시가 달라진 경우에만 기존 프롬프트와 관측 결과를 Sonnet에 전달합니다. 토요일 Watchtower는 기존 고정 모델을 사용합니다. 예약 작업은 같은 기준의 계정 우선순위와 기존 잠금 파일을 사용합니다. 우선순위 캐시에는 계정 별칭과 만료 시각만 저장합니다. 150초가 지나거나 파일이 없으면 기존 순서대로 잠금이 가능한 계정을 고릅니다. 알림은 이전 대상에 보내고 빈 출력과 무음 표시는 생략합니다.
-- 기존 인프라 관리 경로인 `~/.hermes/scripts`와 시크릿·캐시를 참조합니다. Hermes의 에이전트나 크론 실행기 없이 동작합니다. 이 디렉터리와 기존 기억·이력이 필요하므로 `~/.hermes`를 삭제하지 마세요.
-- 최초 이관에 사용한 `deploy/migrate_cron.py`는 기존 7개 일정 전용입니다. 이미 등록된 호스트에서는 재실행을 거부합니다. 이전 설정과 작업 백업은 `~/.local/share/rolex-backups/cron-*`에 있습니다. 작업을 복구할 때는 먼저 해당 ROLEX 타이머를 중지하고 실행 중인 서비스와 다음 시각을 확인합니다. 전체 설정을 덮어쓰면 이전 연동을 다시 켤 수 있습니다.
+- Vaultwarden 세션 유지와 n4000 보고는 모델을 호출하지 않습니다. 백업과 OCI는 출력 해시가 달라진 경우에만 기존 프롬프트와 관측 결과를 Sonnet에 전달합니다. 토요일 Watchtower는 기존 고정 모델을 사용합니다. 예약 작업은 같은 기준의 계정 우선순위와 기존 잠금 파일을 사용합니다. 우선순위 캐시에는 계정 별칭과 만료 시각만 저장합니다. 150초가 지나거나 파일이 없으면 기존 순서대로 잠금이 가능한 계정을 고릅니다. 알림은 이전 대상에 보내고 빈 출력과 무음 표시는 생략합니다.
+- 최초 이관 도구 `deploy/migrate_cron.py`는 종료된 두 감시를 제외합니다. 이미 등록된 호스트에서는 재실행을 거부합니다. 이전 설정과 작업 백업은 `~/.local/share/rolex-backups/cron-*`에 있습니다. 작업을 복구할 때는 먼저 해당 ROLEX 타이머를 중지하고 실행 중인 서비스와 다음 시각을 확인합니다. 전체 설정을 덮어쓰면 이전 연동을 다시 켤 수 있습니다.
 - `python3 -B deploy/test_rolex_cron.py`는 임시 상태와 모의 실행기를 사용합니다. 실제 월 비용 조회, 백업, 알림 발송을 하지 않습니다.
+- `awaiting-first-run`은 이관 전 성공 이력만 있는 상태입니다. `last_finished_at`은 ROLEX가 처리한 시각입니다. 새 실행은 `last_execution`에 명령·모델의 결과를, `last_delivery`에 `sent`, `silent`, `unconfirmed` 중 하나를 남깁니다. 발송 응답이 불명확하면 다음 실행을 앞당기지 않습니다.
+- `python3 -B deploy/check_cron.py`는 설치본의 시간·대상·스크립트 문법을 검사하고 임시 복사본으로 실행 성공·실패, 발송 실패, 중복 실행 방지와 감시 해시를 모의 검증합니다. 실제 백업과 전송은 정해진 일정에만 수행합니다.
+
+## 현재 운영 경계
+
+| 구성 요소 | 운영 위치와 관리 방식 |
+| --- | --- |
+| Telegram, 스킬, 대화 스타일, 기억 | `~/.rolex/direct`, `skills/`, `SOUL.md`, `memories/`. `deploy/seed_runtime.py`는 최초 누락 파일만 복사하며 이후 기존 파일을 유지합니다. |
+| 예약 스크립트 | 세션 유지, OCI 비용, n4000 보고는 `~/.rolex/scripts/`에서 실행합니다. 주간 백업은 IaC에서 관리하는 `~/.hermes/scripts/`의 백업 스크립트와 스냅샷 도구를 유지합니다. |
+| 기존 대화 이력 | ROLEX 검색은 로컬 색인을 사용합니다. 재색인과 이전 대화 호환 때문에 기존 Hermes DB를 유지합니다. |
+| Open WebUI와 웹훅 | `hermes-gateway.service`의 기본 실행기를 사용합니다. API는 Tailscale IPv4의 8642, 웹훅은 지정한 Docker 브리지의 8644에 바인딩합니다. 이 서비스의 Python과 도구, 설정, 상태 파일 및 기존 비밀 저장 경로가 여전히 필요합니다. |
+
+### 호환 서비스 환경 파일
+
+`10-bitwarden-env.conf`는 시작 전에 Vaultwarden 원본을 읽어 사용자 tmpfs의 비공개 파일을 갱신합니다. `~/.hermes/.env`는 그 파일을 가리키며 파일 권한은 0600입니다. API 주소는 이 서버의 Tailscale IPv4로 제한합니다. 로컬 설정과 실제 주소가 달라지면 확인 후 설정을 수정하세요. 기존 `hermes-env-encode`와 Base64 백업은 사용하지 않습니다.
+
+Vaultwarden 조회가 실패하면 `~/.local/share/rolex-backups/compat-env.enc`를 읽습니다. 복구 키는 `~/.config/rolex/compat-env.key`입니다. 키와 암호문을 함께 공개하거나 저장소에 올리지 마세요. 같은 OS 계정은 실행 중인 파일과 복구 키에 접근할 수 있습니다. `deploy/install_compat.py`는 기존 설치를 한 번만 전환하는 도구입니다. 새 호스트에서는 기존 설정과 지원되는 배포 환경을 먼저 확인하세요.
 
 ## 테스트와 빌드
 
 ```bash
 export PATH="$HOME/.local/share/rolex/go1275/go/bin:$PATH"
-python3 -B deploy/test_rolex_probe.py
+python3 -B -m unittest discover -s deploy -p 'test_*.py'
 go vet ./...
 go test -race -count=1 ./...
 go build -trimpath -buildvcs=false -o bin/direct ./cmd/rolex
@@ -170,7 +185,7 @@ uv pip install --python ~/.local/share/rolex/stt/bin/python --only-binary :all: 
 
 ## 전환 복구
 
-Telegram 실행기 백업은 `~/.local/share/rolex-backups/direct-20261217` 아래에 있습니다. 설치 도중 상태 점검이 실패하면 직전 바이너리와 서비스 파일을 복구합니다. 이전 Hermes 중계기로 돌아가는 `activate.py --rollback`은 Telegram 어댑터를 끄기 전의 절차입니다. 현재 운영본 복구에는 직전 ROLEX 바이너리와 서비스 파일을 사용하고 최신 DB와 예약 기록은 유지하세요.
+Telegram 실행기 백업은 `~/.local/share/rolex-backups/direct-20261217` 아래에 있습니다. 설치 도중 상태 점검이 실패하면 직전 바이너리와 서비스 파일을 복구합니다. 이전 Hermes 중계기로 돌아가던 `activate.py --rollback`은 비활성화했습니다. 이전 배포 코드는 `archive/relay/`에 있습니다. 제거한 구 바이너리와 일회성 진단 스크립트는 로컬 `~/.local/share/rolex-backups/maintenance-20261217/retired.tar.gz`에 보관하며 파일별 체크섬은 같은 디렉터리의 `retired.sha256`에 있습니다. 현재 운영본 복구에는 직전 ROLEX 바이너리와 서비스 파일을 사용하고 최신 DB와 예약 기록은 유지하세요.
 
 ## 연구방 멘션과 토픽 기록
 
