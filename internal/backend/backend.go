@@ -29,3 +29,9 @@ func WithLocalOnly(ctx context.Context, local bool) context.Context {
 	return context.WithValue(ctx, localKey{}, local)
 }
 func LocalOnly(ctx context.Context) bool { v, _ := ctx.Value(localKey{}).(bool); return v }
+
+// Code is a local category only, never CLI stderr, model text or tool input.
+type Failure struct{ Code string }
+
+func (e *Failure) Error() string { return ErrProtocol.Error() + ": " + e.Code }
+func (e *Failure) Unwrap() error { return ErrProtocol }

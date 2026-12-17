@@ -231,7 +231,11 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			if e != nil {
 				return g.db.Reject(t)
 			}
-			t.Text = h + t.Text
+			interrupted, err := g.db.InterruptedContext(t)
+			if err != nil {
+				return g.db.Reject(t)
+			}
+			t.Text = h + interrupted + t.Text
 		}
 		ctx = backend.WithLocalOnly(ctx, t.LocalOnly)
 	}
@@ -306,6 +310,30 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	confirmed := err == nil && ctx.Err() == nil
 	if g.live != nil {
 		fmt.Fprintf(os.Stderr, "seq=%d slot=%s confirmed=%t resume=%t cold=%t prepare_ms=%d first_text_ms=%d total_ms=%d\n", t.Seq, t.Slot, confirmed, t.Resume, cold, prepared.Sub(claimed).Milliseconds(), firstMS, time.Since(claimed).Milliseconds())
+	}
+	if !confirmed {
+		var failure *backend.Failure
+		code := "no_result"
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			t.Failure = "작업 시간 제한에 도달했습니다."
+			code = "timeout"
+		case errors.As(err, &failure):
+			code = failure.Code
+			t.Failure = "Claude 연결에서 정상적인 완료 응답을 받지 못했습니다."
+			if code == "invalid_model" {
+				t.Failure = "선택한 Claude 모델을 사용할 수 없습니다. /model 에서 변경해 주세요."
+			}
+			if code == "max_turns" {
+				t.Failure = "도구 호출 한도에 도달했습니다."
+			}
+			if code == "model_error" {
+				t.Failure = "Claude가 응답을 완료하기 전에 오류를 반환했습니다."
+			}
+		case t.Backend == "codex":
+			t.Failure = "Codex에서 완료 응답을 받지 못했습니다."
+		}
+		fmt.Fprintf(os.Stderr, "seq=%d failure=%s\n", t.Seq, code)
 	}
 	t.Compacted = result.Compacted
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)

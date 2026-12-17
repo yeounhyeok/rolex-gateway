@@ -9,6 +9,7 @@ import (
 
 // Delivery can only originate from an accepted update, never a historical route.
 type Delivery struct {
+	Picker           bool
 	Seq, Source, Job int64
 	ProgressID       int64
 	Scope            telegram.Scope
@@ -25,7 +26,7 @@ func (s *Store) TakeDelivery() (Delivery, error) {
 		return d, e
 	}
 	defer tx.Rollback()
-	e = tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,i.cmd,o.body FROM outbox o JOIN inbox i USING(seq) WHERE o.state='pending' ORDER BY o.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &d.Command, &d.Body)
+	e = tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,i.cmd,o.body,(i.cmd IN ('/model','/backend') AND i.body='') FROM outbox o JOIN inbox i USING(seq) WHERE o.state='pending' ORDER BY o.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &d.Command, &d.Body, &d.Picker)
 	if e == sql.ErrNoRows {
 		return takeProgress(tx)
 	}

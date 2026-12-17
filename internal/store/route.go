@@ -109,3 +109,17 @@ func (s *Store) SeedHandoff() error {
  AND i.seq=(SELECT max(seq) FROM inbox x WHERE x.scope=b.scope AND x.job=0 AND x.state='done' AND x.cmd in ('','/new','/skill'))`)
 	return e
 }
+
+// An inline keyboard is a short-lived capability bound to a confirmed
+// outbound bot message in the exact topic. Any newer selection invalidates it.
+func (s *Store) MenuCommand(scope telegram.Scope, seq, mid int64) (string, error) {
+	var cmd string
+	e := s.db.QueryRow(`SELECT i.cmd FROM inbox i JOIN outbox o USING(seq)
+ WHERE i.seq=? AND i.scope=? AND i.cmd IN ('/model','/backend') AND i.body='' AND i.state='done'
+ AND o.state='sent' AND o.sent_id=? AND i.created>=unixepoch()-1800
+ AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.seq>i.seq AND n.cmd IN ('/model','/backend','/new'))`, seq, scope.Key(), mid).Scan(&cmd)
+	if e == sql.ErrNoRows {
+		return "", telegram.Denied
+	}
+	return cmd, e
+}

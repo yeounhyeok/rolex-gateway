@@ -17,10 +17,10 @@ import (
 // Production intake preserves the complete Telegram update for a separately
 // authorized shared profile. Only advance the offset after a durable handoff.
 type Incoming struct {
-	ID       *int64                               `json:"update_id"`
-	Message  *telegram.Message                    `json:"message"`
-	Edited   *telegram.Message                    `json:"edited_message"`
-	Callback *struct{ Message *telegram.Message } `json:"callback_query"`
+	ID       *int64             `json:"update_id"`
+	Message  *telegram.Message  `json:"message"`
+	Edited   *telegram.Message  `json:"edited_message"`
+	Callback *telegram.Callback `json:"callback_query"`
 }
 
 func (u Incoming) ChatID() int64 {

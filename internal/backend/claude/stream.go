@@ -247,15 +247,35 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 	started := false
 	var refusal error
 	for c.scan.Scan() {
-		var v event
-		if json.Unmarshal(c.scan.Bytes(), &v) != nil {
-			return zero, ErrProtocol
+		// User echoes and background task notifications have different message
+		// schemas (in particular string content). Do not parse them as assistant turns.
+		var h struct {
+			Type, Subtype string
+			Parent        string `json:"parent_tool_use_id"`
 		}
-		if v.Parent != "" {
+		raw := c.scan.Bytes()
+		if json.Unmarshal(raw, &h) != nil || h.Type == "" {
+			return zero, &backend.Failure{Code: "invalid_json"}
+		}
+		if h.Parent != "" {
 			continue
 		}
+		switch h.Type {
+		case "system":
+			if h.Subtype != "init" && h.Subtype != "compact_boundary" {
+				continue
+			}
+		case "assistant", "stream_event", "result", "control_request":
+		default:
+			continue
+		}
+		var v event
+		if json.Unmarshal(raw, &v) != nil {
+			return zero, &backend.Failure{Code: "invalid_" + h.Type}
+		}
+
 		if v.ID != "" && v.ID != c.id {
-			return zero, ErrProtocol
+			return zero, &backend.Failure{Code: "wrong_session"}
 		}
 		switch v.Type {
 		case "system":
@@ -264,10 +284,10 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 			}
 			if v.Subtype == "init" {
 				if c.yolo && (v.PermissionMode != "bypassPermissions" || !containsOwnerTools(v.Tools)) {
-					return zero, ErrProtocol
+					return zero, &backend.Failure{Code: "init_policy"}
 				}
 				if c.agent && (!validSet(v.Tools, c.permitted) || v.ID != c.id) || !c.agent && !validTools(c.ownerTools, v.Tools) || len(v.Servers) != 0 || (c.ownerTools && v.ID != c.id) {
-					return zero, ErrProtocol
+					return zero, &backend.Failure{Code: "init_policy"}
 				}
 				c.initialized = true
 			}
@@ -297,7 +317,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 				}
 			}
 		case "control_request":
-			return zero, ErrProtocol
+			return zero, &backend.Failure{Code: "control_request"}
 		case "result":
 			if !started && v.ID == c.id && v.Failed != nil && *v.Failed {
 				if refusal == nil {
@@ -307,8 +327,18 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 					return zero, refusal
 				}
 			}
+			if v.Failed != nil && *v.Failed {
+				code := "model_error"
+				if v.Subtype == "error_max_turns" {
+					code = "max_turns"
+				}
+				if strings.Contains(strings.ToLower(v.Text), "model") && (strings.Contains(strings.ToLower(v.Text), "not found") || strings.Contains(strings.ToLower(v.Text), "does not exist")) {
+					code = "invalid_model"
+				}
+				return zero, &backend.Failure{Code: code}
+			}
 			if ((c.ownerTools || c.agent) && !c.initialized) || v.ID != c.id || v.Failed == nil || *v.Failed || v.Subtype != "success" || strings.TrimSpace(v.Text) == "" {
-				return zero, ErrProtocol
+				return zero, &backend.Failure{Code: "invalid_result"}
 			}
 			v.Result.Compacted = compacted
 			return v.Result, ctx.Err()
@@ -317,7 +347,10 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
-	return zero, ErrProtocol
+	if c.scan.Err() != nil {
+		return zero, &backend.Failure{Code: "stream_read"}
+	}
+	return zero, &backend.Failure{Code: "stream_closed"}
 }
 
 func classifyRefusal(s string) error {

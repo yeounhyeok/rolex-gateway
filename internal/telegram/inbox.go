@@ -80,6 +80,7 @@ func (s Scope) Destination() map[string]any {
 }
 
 type Input struct {
+	FromPicker                   bool   // internal callback, edit the verified menu in place
 	Backend, Model               string // validated internally before persistence
 	Scope                        Scope
 	UpdateID, MessageID, ReplyID int64

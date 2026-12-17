@@ -32,6 +32,7 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	Failure                string
 	Compacted              bool
 	Backend, Model, Thread string
 	LocalOnly              bool
@@ -190,6 +191,17 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 				return a, e
 			}
 		}
+		if a.Job == 0 && state == "queued" && statusCheck(in) {
+			if reply, e = interruptionStatus(tx, key, a.Seq); e != nil {
+				return a, e
+			}
+			if reply != "" {
+				state = "done"
+				if _, e = tx.Exec("UPDATE inbox SET cmd='/status' WHERE seq=?", a.Seq); e != nil {
+					return a, e
+				}
+			}
+		}
 		if in.Interrupt && a.Job == 0 && state == "queued" {
 			// /now: the running chat turn is cancelled; its native session survives once it has opened.
 			r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE scope=? AND job=0 AND cmd='' AND state='running' AND seq<?`, key, a.Seq)
@@ -277,7 +289,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 	if _, e = tx.Exec(`UPDATE inbox SET job=?,state=? WHERE seq=?`, a.Job, state, a.Seq); e != nil {
 		return a, e
 	}
-	if reply != "" {
+	if reply != "" && !in.FromPicker {
 		if e = answer(tx, a.Seq, reply); e != nil {
 			return a, e
 		}
@@ -413,7 +425,11 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 	state := "done"
 	if !ok {
 		state = "unknown"
-		text = "실행 결과를 확인하지 못해 자동으로 다시 실행하지 않았습니다."
+		reason := t.Failure
+		if reason == "" {
+			reason = "실행기에서 최종 응답을 받지 못했습니다."
+		}
+		text = fmt.Sprintf("요청 #%d · %s 이미 실행된 작업이 있을 수 있어 반복하지 않았습니다. 다음 메시지에서 직전 대화를 참고할 수 있습니다.", t.Seq, reason)
 	}
 	r, e := tx.Exec(`UPDATE inbox SET state=? WHERE seq=? AND scope=? AND job=? AND state='running' AND EXISTS(SELECT 1 FROM bindings WHERE scope=? AND job=? AND native=?)`, state, t.Seq, key, t.Job, key, t.Job, t.Native)
 	if e != nil {

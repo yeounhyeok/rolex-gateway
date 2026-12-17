@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"rolex/internal/backend/claude"
+	"rolex/internal/backend/codex"
 	"rolex/internal/continuity"
 	"rolex/internal/gateway"
 	"rolex/internal/store"
@@ -13,6 +14,7 @@ import (
 	"rolex/internal/tgwire"
 	"strings"
 	"testing"
+	"time"
 )
 
 // No real Telegram, credentials or commands from chat. Verify the CLI contract via a stub.
@@ -44,6 +46,13 @@ for raw in sys.stdin:
  msg=json.loads(raw)
  assert msg['session_id']==sid
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
+ if "stream fixture" in str(msg):
+  print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))
+  print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text="자료를 확인하고 있습니다. 다음")))),flush=True)
+  import time
+  for _ in range(100):
+   if os.path.exists(home+"/released"):break
+   time.sleep(.03)
  print(json.dumps(dict(type="result",subtype="success",session_id=sid,result="native "+sid,is_error=False)),flush=True)
 `), 0700))
 	root := filepath.Join(dir, "test")
@@ -73,6 +82,7 @@ for raw in sys.stdin:
 		return func(context.Context) bool { checks[chat]++; return true }
 	}
 	must(g.AttachHarness(&continuity.Library{}, topics, map[int64]func(context.Context) bool{-10: guard(-10), -11: guard(-11)}))
+	must(g.EnableRouting(codex.Config{Default: "gpt-test", Models: []string{"gpt-test"}}))
 	i := intake{cfg, db, g, func() {}}
 	uid := int64(0)
 	send := func(m telegram.Message) (bool, bool) {
@@ -152,6 +162,59 @@ for raw in sys.stdin:
 	if checks[-10] != 0 || checks[-11] == 0 {
 		t.Fatal("wrong guard")
 	}
+	msg.Text = "@" + relayName + " /model"
+	msg.Entities = []telegram.Entity{{Type: "mention", Length: len(relayName) + 1}}
+	if accepted, shared := send(msg); !accepted || shared {
+		t.Fatal("picker intake")
+	}
+	var wire fakeUpdates
+	var button string
+	must(g.Deliver(ctx, func(_ context.Context, d store.Delivery) (int64, error) {
+		if !d.Picker {
+			t.Fatal("missing keyboard")
+		}
+		menu, e := g.Picker(d.Scope, d.Command, d.Seq, "home")
+		must(e)
+		button = menu.Keys[0][0].Data
+		return 555, nil
+	}))
+	callback := telegram.Callback{ID: "query", Message: &telegram.Message{ID: 555, Date: 4, From: telegram.User{ID: 100, Bot: true}, Chat: msg.Chat, Thread: 617, Topic: true}, From: msg.From, Data: button}
+	uid++
+	must(i.direct(ctx, &wire, tgwire.Incoming{ID: &uid, Callback: &callback}, nil))
+	if wire.acks != 1 || len(wire.menu.Keys) == 0 {
+		t.Fatal("research click")
+	}
+	if v, e := db.ResearchSeen(uid); v || e != nil {
+		t.Fatal("callback reached Hermes")
+	}
+	msg.Text = "@" + relayName + " stream fixture"
+	if a, b := send(msg); !a || b {
+		t.Fatal("stream")
+	}
+	end := make(chan error, 1)
+	go func() { end <- g.Work(ctx) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ready := false
+		for _, l := range g.LiveTurns() {
+			tools, body, _, done := l.View()
+			if len(tools) > 0 && body != "" && done.IsZero() {
+				ready = true
+			}
+		}
+		if ready {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	liveStep(ctx, g, &wire, db, owner, topics)
+	if !strings.Contains(wire.body, "🔧 Bash") || !strings.Contains(wire.body, "자료를") || strings.Contains(wire.body, "secret-command") {
+		t.Fatal("shared live preview", wire.body)
+	}
+	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))
+	must(<-end)
+	must(g.Deliver(ctx, func(context.Context, store.Delivery) (int64, error) { return 899, nil }))
+	msg.Entities = nil
 	msg.Chat.ID = -10
 	msg.Text = "same numeric topic"
 	second := out(msg, false)
@@ -172,4 +235,24 @@ func TestProtectSharedReply(t *testing.T) {
 	if sharedBody("연구 결과 3건") != "연구 결과 3건" {
 		t.Fatal("ordinary answer")
 	}
+}
+
+type fakeUpdates struct {
+	acks int
+	menu telegram.Menu
+	body string
+}
+
+func (w *fakeUpdates) AnswerButton(context.Context, string, string) error { w.acks++; return nil }
+func (w *fakeUpdates) EditMenu(_ context.Context, _ telegram.Scope, _ int64, m telegram.Menu) error {
+	w.menu = m
+	return nil
+}
+func (w *fakeUpdates) Send(_ context.Context, d store.Delivery) (int64, error) {
+	w.body = d.Body
+	return 899, nil
+}
+func (w *fakeUpdates) Edit(_ context.Context, _ telegram.Scope, _ int64, body string) error {
+	w.body = body
+	return nil
 }

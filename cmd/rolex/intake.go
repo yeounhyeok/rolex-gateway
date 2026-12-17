@@ -39,6 +39,15 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 		m.Text = m.Caption
 		m.Entities = m.CaptionEntities
 	}
+	if !m.From.Bot && m.Chat.ID < 0 && m.AddressedTo(relayName, i.c.BotID) {
+		text := strings.TrimSpace(m.Text)
+		if words := strings.Fields(text); len(words) > 1 && strings.EqualFold(words[0], "@"+relayName) {
+			cmd, _, _ := strings.Cut(words[1], "@")
+			if cmd == "/model" || cmd == "/backend" || cmd == "/status" {
+				m.Text = strings.TrimSpace(text[len(words[0]):])
+			}
+		}
+	}
 	if shared {
 		text := strings.TrimSpace(m.Text)
 		if strings.HasPrefix(text, "/") {
@@ -128,7 +137,7 @@ func runPolling(ctx context.Context, wire *tgwire.Client, root string, i intake)
 	delay := time.Second
 	first := true
 	for ctx.Err() == nil {
-		e := wire.PollDirect(ctx, i.accept)
+		e := wire.PollDirect(ctx, func(u tgwire.Incoming, raw json.RawMessage) error { return i.direct(ctx, wire, u, raw) })
 		if ctx.Err() != nil {
 			return
 		}
@@ -151,4 +160,44 @@ func runPolling(ctx context.Context, wire *tgwire.Client, root string, i intake)
 			fmt.Fprintln(os.Stderr, "health file write failed")
 		}
 	}
+}
+
+type pickerWire interface {
+	AnswerButton(context.Context, string, string) error
+	EditMenu(context.Context, telegram.Scope, int64, telegram.Menu) error
+}
+
+func (i intake) direct(ctx context.Context, wire pickerWire, u tgwire.Incoming, raw json.RawMessage) error {
+	q := u.Callback
+	if q == nil || !strings.HasPrefix(q.Data, gateway.PickerPrefix) {
+		return i.accept(u, raw)
+	}
+	if u.ID == nil || q.ID == "" {
+		return nil
+	}
+	sub, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+	if q.From.ID != i.c.Owner || q.From.Bot {
+		_ = wire.AnswerButton(sub, q.ID, "이 메뉴는 요청한 계정만 사용할 수 있습니다.")
+		return nil
+	}
+	scope, menu, e := i.engine.Click(sub, *u.ID, q)
+	if e != nil {
+		_ = wire.AnswerButton(sub, q.ID, "메뉴를 사용할 수 없습니다. /model 또는 /backend를 다시 열어 주세요.")
+		if e != telegram.Denied {
+			fmt.Fprintln(os.Stderr, "picker lookup failed")
+		}
+		return nil
+	}
+	toast := ""
+	if len(menu.Keys) == 0 {
+		toast = menu.Text
+	}
+	if e = wire.AnswerButton(sub, q.ID, toast); e != nil {
+		fmt.Fprintln(os.Stderr, "picker callback acknowledgement failed")
+	}
+	if e = wire.EditMenu(sub, scope, q.Message.ID, menu); e != nil {
+		fmt.Fprintln(os.Stderr, "picker edit failed")
+	}
+	return nil
 }

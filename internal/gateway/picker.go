@@ -1,0 +1,154 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"rolex/internal/telegram"
+	"strconv"
+	"strings"
+)
+
+const PickerPrefix = "rx:"
+const pageSize = 8
+
+var claudeChoices = []string{"sonnet", "opus", "haiku", "fable"}
+
+func modelToken(m string) string { return fmt.Sprintf("m:%x", sha256.Sum256([]byte(m)))[:18] }
+func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) (telegram.Menu, error) {
+	var out telegram.Menu
+	engine, model, e := g.db.Route(s, "")
+	if e != nil {
+		return out, e
+	}
+	if engine == "" {
+		engine = "claude"
+		model = g.Model()
+	}
+	button := func(text, act string) telegram.Button {
+		return telegram.Button{Text: text, Data: fmt.Sprintf("%s%d:%s", PickerPrefix, seq, act)}
+	}
+	mark := func(label string, selected bool) string {
+		if selected {
+			return "✓ " + label
+		}
+		return label
+	}
+	cancel := button("닫기", "x")
+	out.Text = "현재 " + engine + " · " + model
+	if action == "home" {
+		a, b := "claude:0", "codex:0"
+		if cmd == "/backend" {
+			a, b = "b:claude", "b:codex"
+			out.Text += "\n이 대화에서 사용할 실행기를 선택하세요."
+		} else {
+			out.Text += "\n실행기를 고르면 모델 목록이 열립니다."
+		}
+		row := []telegram.Button{button(mark("Claude", engine == "claude"), a)}
+		if len(g.codex.Models) > 0 {
+			row = append(row, button(mark("Codex", engine == "codex"), b))
+		} else {
+			out.Text += "\nCodex 로그인 확인이 필요합니다."
+		}
+		out.Keys = telegram.Keyboard{row, {cancel}}
+		return out, nil
+	}
+	family, num, ok := strings.Cut(action, ":")
+	page, err := strconv.Atoi(num)
+	models := claudeChoices
+	if family == "codex" {
+		models = g.codex.Models
+	}
+	if cmd != "/model" || !ok || err != nil || family != "claude" && family != "codex" || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
+		return telegram.Menu{}, telegram.Denied
+	}
+	out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
+	for i := page * pageSize; i < min(len(models), (page+1)*pageSize); i++ {
+		if i%2 == 0 {
+			out.Keys = append(out.Keys, nil)
+		}
+		j := len(out.Keys) - 1
+		name := models[i]
+		out.Keys[j] = append(out.Keys[j], button(mark(name, name == model), modelToken(name)))
+	}
+	if len(models) > pageSize {
+		nav := []telegram.Button{}
+		if page > 0 {
+			nav = append(nav, button("◀ 이전", family+":"+strconv.Itoa(page-1)))
+		}
+		if (page+1)*pageSize < len(models) {
+			nav = append(nav, button("다음 ▶", family+":"+strconv.Itoa(page+1)))
+		}
+		out.Keys = append(out.Keys, nav)
+		out.Text += fmt.Sprintf(" (%d/%d)", page+1, (len(models)+pageSize-1)/pageSize)
+	}
+	out.Keys = append(out.Keys, []telegram.Button{button("‹ 뒤로", "home"), cancel})
+	return out, nil
+}
+
+// Click verifies Telegram's authenticated sender independently of the author
+// of the bot message. Data can select a known model, never arbitrary input.
+func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (telegram.Scope, telegram.Menu, error) {
+	var empty telegram.Scope
+	var none telegram.Menu
+	if !g.routing || q == nil || q.ID == "" || q.From.Bot || q.Message == nil || !strings.HasPrefix(q.Data, PickerPrefix) || len(q.Data) > 64 {
+		return empty, none, telegram.Denied
+	}
+	n, action, ok := strings.Cut(strings.TrimPrefix(q.Data, PickerPrefix), ":")
+	seq, e := strconv.ParseInt(n, 10, 64)
+	m := q.Message
+	p := g.policy()
+	if !ok || e != nil || seq <= 0 || !m.From.Bot || m.From.ID != p.BotID || m.ID <= 0 || len(m.ForwardOrigin) != 0 || m.SenderChat != nil || m.Business != "" {
+		return empty, none, telegram.Denied
+	}
+	probe := telegram.Message{From: q.From, Chat: m.Chat, Topic: m.Topic, Thread: m.Thread, ID: m.ID, Date: m.Date, Text: "/model"}
+	in, e := p.Admit(telegram.Update{ID: uid, Message: &probe})
+	if e != nil || !p.Allows(in.Scope, true) || g.admit == nil || !g.admit(in.Scope) || !g.AudienceOK(ctx, in.Scope) {
+		return empty, none, telegram.Denied
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.policy().Allows(in.Scope, true) {
+		return empty, none, telegram.Denied
+	}
+	cmd, e := g.db.MenuCommand(in.Scope, seq, m.ID)
+	if e != nil {
+		return empty, none, e
+	}
+	in.Command = cmd
+	switch {
+	case action == "x":
+		in.Text = "cancel"
+		in.Reply = "선택을 닫았습니다. 설정은 그대로입니다."
+	case cmd == "/backend" && (action == "b:claude" || action == "b:codex"):
+		in.Text = strings.TrimPrefix(action, "b:")
+	case cmd == "/model" && strings.HasPrefix(action, "m:"):
+		for _, choices := range [][]string{claudeChoices, g.codex.Models} {
+			for _, v := range choices {
+				if modelToken(v) == action {
+					in.Text = v
+				}
+			}
+		}
+		if in.Text == "" {
+			return empty, none, telegram.Denied
+		}
+	default:
+		menu, err := g.Picker(in.Scope, cmd, seq, action)
+		return in.Scope, menu, err
+	}
+	if action != "x" {
+		if e = g.routeReply(&in); e != nil {
+			return empty, none, e
+		}
+	}
+	in.FromPicker = true
+	a, e := g.db.Accept(in)
+	if e != nil {
+		return empty, none, e
+	}
+	if a.Duplicate {
+		return empty, none, telegram.Denied
+	}
+	return in.Scope, telegram.Menu{Text: in.Reply}, nil
+}

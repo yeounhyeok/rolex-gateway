@@ -122,12 +122,31 @@ func (c *Client) postAttempt(ctx context.Context, method string, body, result an
 // Edit replaces the text of a message this bot sent in the same exact destination.
 // Plain text only; a failure never falls back to anything but the caller's own decision.
 func (c *Client) Edit(ctx context.Context, s telegram.Scope, id int64, text string) error {
+	return c.edit(ctx, s, id, text, nil)
+}
+func (c *Client) EditMenu(ctx context.Context, s telegram.Scope, id int64, m telegram.Menu) error {
+	if m.Keys == nil {
+		m.Keys = telegram.Keyboard{}
+	}
+	return c.edit(ctx, s, id, m.Text, m.Keys)
+}
+func (c *Client) AnswerButton(ctx context.Context, id, text string) error {
+	var ok bool
+	if id == "" || c.postAttempt(ctx, "answerCallbackQuery", map[string]string{"callback_query_id": id, "text": text}, &ok, false) != nil || !ok {
+		return errResponse
+	}
+	return nil
+}
+func (c *Client) edit(ctx context.Context, s telegram.Scope, id int64, text string, keys telegram.Keyboard) error {
 	valid := s.Kind == "topic" && s.Chat < 0 && s.Thread > 0 || s.Kind == "dm" && s.Chat > 0 && s.Thread == 0
 	if !valid || id <= 0 || text == "" || c.botID <= 0 {
 		return errors.New("invalid Telegram edit")
 	}
 	var sent telegram.Message
 	body := map[string]any{"chat_id": s.Chat, "message_id": id, "text": Rich(text), "parse_mode": "HTML", "link_preview_options": map[string]bool{"is_disabled": true}}
+	if keys != nil {
+		body["reply_markup"] = map[string]any{"inline_keyboard": keys}
+	}
 	if err := c.post(ctx, "editMessageText", body, &sent); err != nil {
 		if err == errSame {
 			return nil
@@ -150,6 +169,9 @@ func (c *Client) Edit(ctx context.Context, s telegram.Scope, id int64, text stri
 // Send implements gateway.Sender. Only a confirmed message ID may establish a
 // reply binding. Any failure leaves Engine.Deliver to quarantine the attempt.
 func (c *Client) Send(ctx context.Context, d store.Delivery) (int64, error) {
+	return c.SendWithKeys(ctx, d, nil)
+}
+func (c *Client) SendWithKeys(ctx context.Context, d store.Delivery, keys telegram.Keyboard) (int64, error) {
 	s := d.Scope
 	valid := s.Kind == "topic" && s.Chat < 0 && s.Thread > 0 ||
 		s.Kind == "sender" && s.Chat < 0 && s.Thread == 0 ||
@@ -172,6 +194,9 @@ func (c *Client) Send(ctx context.Context, d store.Delivery) (int64, error) {
 	body["text"] = d.Body
 	if d.Command != "/history" {
 		body["text"], body["parse_mode"] = Rich(d.Body), "HTML"
+	}
+	if len(keys) > 0 {
+		body["reply_markup"] = map[string]any{"inline_keyboard": keys}
 	}
 	body["disable_notification"] = d.ProgressID > 0
 	body["reply_parameters"] = map[string]any{

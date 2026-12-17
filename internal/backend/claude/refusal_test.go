@@ -32,3 +32,30 @@ func TestRejectOnlyBeforeTool(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeIgnoresBackgroundNotifications(t *testing.T) {
+	dir := t.TempDir()
+	id := "db697ee4-e07e-4424-a19b-08703936f57c"
+	bin := filepath.Join(dir, "stub")
+	script := `#!/bin/sh
+read input
+cat <<'END'
+{"type":"system","subtype":"task_notification","message":"background completed"}
+{"type":"user","message":{"content":"<task-notification>background</task-notification>"}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"raw output"}]}}
+{"type":"result","session_id":"` + id + `","is_error":false,"subtype":"success","result":"OK"}
+END
+`
+	if e := os.WriteFile(bin, []byte(script), 0700); e != nil {
+		t.Fatal(e)
+	}
+	c, e := (Config{Binary: bin, Home: dir, Dir: dir, Prompt: "test", Model: "fixture"}).Open(id, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	r, e := c.Send(context.Background(), "test", func(string) { t.Error("echo or progress leak") })
+	if e != nil || r.Text != "OK" {
+		t.Fatal("task notification dropped active turn", e)
+	}
+}

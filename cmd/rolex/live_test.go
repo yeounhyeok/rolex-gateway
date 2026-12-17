@@ -20,7 +20,21 @@ func TestLiveRender(t *testing.T) {
 	for i := range many {
 		many[i] = "🔧 Read: x"
 	}
-	if h := header(many); !strings.HasPrefix(h, "(앞선 도구 4개 생략)") || strings.Count(h, "🔧") != 8 {
+	if h := header(many); h != "🔧 Read: x × 12\n\n" {
 		t.Fatalf("header %q", h)
+	}
+}
+
+func TestGroupPreview(t *testing.T) {
+	for _, x := range []string{"인증 token = abcdefg ...", "출력 /home/ubuntu/private here", "passwd: foo bar", "key sk-abcdefghijklmnopqrstuvw more"} {
+		if sharedPreview(x) != "" {
+			t.Fatal("credential or path in preview")
+		}
+	}
+	if got := sharedPreview("작업 도중 sk-abc"); got != "작업 도중" {
+		t.Fatal("unfinished token visible")
+	}
+	if labels := publicTools([]string{"🔧 Bash", "🔧 Bash: secret", "raw output"}); len(labels) != 1 || labels[0] != "🔧 Bash" {
+		t.Fatal("unknown label")
 	}
 }
