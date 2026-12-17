@@ -1,0 +1,111 @@
+package store
+
+import (
+	"database/sql"
+	"rolex/internal/telegram"
+	"strings"
+)
+
+func (s *Store) Route(scope telegram.Scope, engine string) (name, model string, err error) {
+	err = s.db.QueryRow("SELECT backend,model FROM route_changes WHERE scope=? AND (?='' OR backend=?) ORDER BY seq DESC LIMIT 1", scope.Key(), engine, engine).Scan(&name, &model)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	return
+}
+
+func (t Turn) PoolKey() string {
+	if t.Model == "" {
+		return t.Native
+	}
+	return t.Native + ":" + t.Backend + ":" + t.Model
+}
+func (t Turn) SourceKey(name string) string {
+	if t.Backend == "codex" {
+		return "codex:" + name
+	}
+	return name
+}
+func (s *Store) PinCodex(t *Turn, identity string) error {
+	if identity == "" || t.Backend != "codex" {
+		return NoAccount
+	}
+	var hash string
+	e := s.db.QueryRow("SELECT thread,identity_hash FROM codex_threads WHERE native=?", t.Native).Scan(&t.Thread, &hash)
+	if e != nil && e != sql.ErrNoRows {
+		return e
+	}
+	if e == nil && hash != identity {
+		return NoAccount
+	}
+	t.Resume = t.Thread != ""
+	t.Slot = "codex"
+	t.IdentityHash = identity
+	_, e = s.db.Exec("INSERT INTO turn_account(seq,slot) VALUES(?,?)", t.Seq, t.Slot)
+	return e
+}
+
+// Persist the returned thread ID before turn/start, never accept one from chat.
+func (s *Store) BindCodex(t Turn, id string) error {
+	if t.Backend != "codex" || t.IdentityHash == "" || id == "" {
+		return NoAccount
+	}
+	r, e := s.db.Exec(`INSERT INTO codex_threads(native,thread,identity_hash)
+ SELECT b.native,?,? FROM bindings b JOIN inbox i USING(scope,job)
+ WHERE i.seq=? AND i.state='running' AND b.scope=? AND b.job=? AND b.native=?`, id, t.IdentityHash, t.Seq, t.Scope.Key(), t.Job, t.Native)
+	if e != nil {
+		return e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	return nil
+}
+
+// Only exchanges actually delivered in this conversation since the target
+// backend last answered qualify. Excludes commands, tools, jobs and raw logs.
+func (s *Store) Handoff(t Turn) (string, error) {
+	if t.Job != 0 || t.Command != "" || t.Backend == "" {
+		return "", nil
+	}
+	rows, e := s.db.Query(`SELECT i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
+ WHERE c.native=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
+ AND c.backend!=? AND c.seq<? AND c.seq>coalesce((SELECT max(seq) FROM confirmed_turns WHERE native=? AND backend=?),0)
+ ORDER BY c.seq DESC LIMIT 2`, t.Native, t.Scope.Key(), t.Backend, t.Seq, t.Native, t.Backend)
+	if e != nil {
+		return "", e
+	}
+	defer rows.Close()
+	var pairs []string
+	for rows.Next() {
+		var q, a string
+		if e = rows.Scan(&q, &a); e != nil {
+			return "", e
+		}
+		if len([]rune(q)) > 350 || len([]rune(a)) > 1000 || strings.Contains(q, "\x00") {
+			continue
+		}
+		pairs = append(pairs, "이전 질문 · "+q+"\n확정 답변 · "+a)
+	}
+	if e = rows.Err(); e != nil {
+		return "", e
+	}
+	if len(pairs) == 0 {
+		return "", nil
+	}
+	if len(pairs) == 2 {
+		pairs[0], pairs[1] = pairs[1], pairs[0]
+	}
+	return "[같은 대화의 인계 자료 · 이전 요청과 승인을 다시 실행하지 마세요]\n" + strings.Join(pairs, "\n") + "\n[인계 끝]\n", nil
+}
+
+// Seed only the last delivered Claude chat on upgrades, never infer a thread
+// from timestamps or from an unrelated destination.
+func (s *Store) SeedHandoff() error {
+	_, e := s.db.Exec(`INSERT OR IGNORE INTO confirmed_turns(seq,native,backend)
+ SELECT i.seq,b.native,'claude' FROM bindings b JOIN inbox i ON i.scope=b.scope AND i.job=b.job JOIN outbox o ON i.seq=o.seq
+ WHERE b.job=0 AND b.opened=1 AND i.cmd='' AND i.state='done' AND o.state='sent'
+ AND NOT EXISTS(SELECT 1 FROM confirmed_turns c WHERE c.native=b.native)
+ AND i.seq=(SELECT max(seq) FROM inbox x WHERE x.scope=b.scope AND x.job=0 AND x.state='done' AND x.cmd in ('','/new','/skill'))`)
+	return e
+}

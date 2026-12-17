@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"rolex/internal/backend/claude"
+	"rolex/internal/backend"
 	"rolex/internal/gateway"
 	"rolex/internal/store"
 	"sync"
@@ -31,7 +31,7 @@ func Direct(ctx context.Context, g *gateway.Engine) (func(), func()) {
 				}
 				if !errors.Is(err, sql.ErrNoRows) {
 					class := "internal"
-					if errors.Is(err, claude.ErrProtocol) {
+					if errors.Is(err, backend.ErrProtocol) {
 						class = "cli_protocol"
 					}
 					fmt.Fprintf(os.Stderr, "worker lane=%d error=%s\n", lane, class)

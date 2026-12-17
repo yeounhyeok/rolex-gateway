@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var modelName = regexp.MustCompile(`^(sonnet|opus|haiku|claude-[a-z0-9][a-z0-9.\-]{2,40})$`)
+var modelName = regexp.MustCompile(`^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.\-]{2,40})$`)
 
 // ValidModel accepts the CLI aliases and explicit claude-* ids.
 func ValidModel(s string) bool { return modelName.MatchString(s) }

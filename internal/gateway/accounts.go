@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"rolex/internal/backend/claude"
+	"rolex/internal/backend/codex"
 	"rolex/internal/continuity"
 	"rolex/internal/session"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
+	"slices"
 )
 
 // Quota is optional, trusted local telemetry only. No reading of OAuth tokens.
@@ -43,11 +45,20 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 		if self != nil {
 			m = self.Model()
 		}
+		if t.Model != "" {
+			m = t.Model
+		}
 		ctx := claude.WithLocalOnly(context.Background(), t.LocalOnly)
 		id := claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}
 		if yolo {
 			if self == nil || self.harness == nil || t.Scope.Bot != profile.Owner.Bot || t.Scope != profile.Owner && t.Scope.Kind != "topic" {
 				return nil, telegram.Denied
+			}
+			if t.Backend == "codex" {
+				if !self.routing || t.Slot != "codex" || t.IdentityHash != self.codex.Identity {
+					return nil, telegram.Denied
+				}
+				return &codex.Stream{Config: self.codex, Model: m, Prompt: prompt, Thread: t.Thread, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
 			return pair.OpenOwner(ctx, id, m, prompt, t.Native, t.Resume)
 		}
@@ -90,6 +101,12 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 			if e := prepare(t); e != nil {
 				return e
 			}
+		}
+		if t.Backend == "codex" {
+			if !g.routing || !slices.Contains(g.codex.Models, t.Model) || g.db.PinCodex(t, g.codex.Identity) != nil {
+				return claude.ErrAccount
+			}
+			return nil
 		}
 		var choices [2]store.Candidate
 		for i, id := range ids {

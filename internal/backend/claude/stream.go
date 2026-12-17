@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"rolex/internal/backend"
 	"slices"
 	"strings"
 	"sync"
@@ -22,12 +23,9 @@ import (
 var uuid = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
 var ErrAuthRefresh = errors.New("Claude OAuth refresh unavailable before tool use")
 var ErrLimit = errors.New("Claude usage limit before tool use")
-var ErrProtocol = errors.New("unconfirmed Claude turn")
+var ErrProtocol = backend.ErrProtocol
 
-type Result struct {
-	Text  string          `json:"result"`
-	Usage json.RawMessage `json:"usage"`
-}
+type Result = backend.Result
 type Config struct {
 	Binary, Home, Dir, Prompt, Model string
 	Forum, LocalOnly                 bool
@@ -47,7 +45,7 @@ type Client struct {
 }
 
 // ToolMark prefixes a progress line sent through the text callback (private-use rune, never model text).
-const ToolMark = "\uE000"
+const ToolMark = backend.ToolMark
 
 var agentTools = []string{"Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite"}
 var ownerToolsList = []string{"Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite", "NotebookEdit"}
@@ -245,6 +243,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 	if e := json.NewEncoder(c.input).Encode(msg); e != nil {
 		return zero, e
 	}
+	compacted := false
 	started := false
 	var refusal error
 	for c.scan.Scan() {
@@ -260,6 +259,9 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 		}
 		switch v.Type {
 		case "system":
+			if v.Subtype == "compact_boundary" {
+				compacted = true
+			}
 			if v.Subtype == "init" {
 				if c.yolo && (v.PermissionMode != "bypassPermissions" || !containsOwnerTools(v.Tools)) {
 					return zero, ErrProtocol
@@ -308,6 +310,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 			if ((c.ownerTools || c.agent) && !c.initialized) || v.ID != c.id || v.Failed == nil || *v.Failed || v.Subtype != "success" || strings.TrimSpace(v.Text) == "" {
 				return zero, ErrProtocol
 			}
+			v.Result.Compacted = compacted
 			return v.Result, ctx.Err()
 		}
 	}
@@ -328,12 +331,9 @@ func classifyRefusal(s string) error {
 	return nil
 }
 
-type localKey struct{}
+var WithLocalOnly = backend.WithLocalOnly
+var LocalOnly = backend.LocalOnly
 
-func WithLocalOnly(ctx context.Context, local bool) context.Context {
-	return context.WithValue(ctx, localKey{}, local)
-}
-func LocalOnly(ctx context.Context) bool { v, _ := ctx.Value(localKey{}).(bool); return v }
 func selectTools(available []string, local bool) []string {
 	if !local {
 		return available

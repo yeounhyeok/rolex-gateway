@@ -3,15 +3,12 @@ package session
 import (
 	"context"
 	"errors"
-	"rolex/internal/backend/claude"
+	"rolex/internal/backend"
 	"sync"
 	"time"
 )
 
-type Stream interface {
-	Send(context.Context, string, func(string)) (claude.Result, error)
-	Close()
-}
+type Stream = backend.Stream
 type Open func() (Stream, error)
 type slot struct {
 	localOnly bool
@@ -52,7 +49,7 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 			return nil, context.Canceled
 		}
 		s := p.items[key]
-		if s != nil && !s.busy && s.localOnly != claude.LocalOnly(ctx) {
+		if s != nil && !s.busy && s.localOnly != backend.LocalOnly(ctx) {
 			p.drop(key)
 			s = nil
 		}
@@ -101,7 +98,7 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 				p.mu.Unlock()
 				return nil, e
 			}
-			s = &slot{client: c, account: account, localOnly: claude.LocalOnly(ctx)}
+			s = &slot{client: c, account: account, localOnly: backend.LocalOnly(ctx)}
 			p.items[key] = s
 		}
 		if s != nil && !s.busy {
@@ -121,15 +118,15 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 		}
 	}
 }
-func (p *Pool) Turn(ctx context.Context, key, account string, start Open, text string, delta func(string), check func() error) (claude.Result, error) {
+func (p *Pool) Turn(ctx context.Context, key, account string, start Open, text string, delta func(string), check func() error) (backend.Result, error) {
 	if key == "" {
-		return claude.Result{}, errors.New("missing binding")
+		return backend.Result{}, errors.New("missing binding")
 	}
 	s, e := p.acquire(ctx, key, account, start)
 	if e != nil {
-		return claude.Result{}, e
+		return backend.Result{}, e
 	}
-	var r claude.Result
+	var r backend.Result
 	if e = check(); e == nil {
 		r, e = s.client.Send(ctx, text, delta)
 	}
@@ -141,7 +138,7 @@ func (p *Pool) Turn(ctx context.Context, key, account string, start Open, text s
 		if e == nil {
 			e = context.Canceled
 		}
-		return claude.Result{}, e
+		return backend.Result{}, e
 	}
 	if s.retire {
 		p.drop(key)

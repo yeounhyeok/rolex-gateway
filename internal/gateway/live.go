@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"rolex/internal/backend/claude"
+	"rolex/internal/backend"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
 	"strings"
@@ -38,7 +38,7 @@ func (l *Live) close(s string)     { l.mu.Lock(); l.closed = s; l.mu.Unlock() }
 func (l *Live) add(s string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if line, ok := strings.CutPrefix(s, claude.ToolMark); ok {
+	if line, ok := strings.CutPrefix(s, backend.ToolMark); ok {
 		l.tools = append(l.tools, line)
 		if len(l.tools) > 40 {
 			l.tools = l.tools[len(l.tools)-40:]

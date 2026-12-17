@@ -34,7 +34,7 @@ func (s *Store) reject(t Turn, msg string) error {
 // Supplied records only confirmed turns, not attempted or cancelled sends.
 func (s *Store) Supplied(t Turn, name, digest string) (bool, error) {
 	var found string
-	err := s.db.QueryRow(`SELECT digest FROM supplied JOIN bindings USING(native) WHERE native=? AND scope=? AND job=? AND name=?`, t.Native, t.Scope.Key(), t.Job, name).Scan(&found)
+	err := s.db.QueryRow(`SELECT digest FROM supplied JOIN bindings USING(native) WHERE native=? AND scope=? AND job=? AND name=?`, t.Native, t.Scope.Key(), t.Job, t.SourceKey(name)).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -1,0 +1,31 @@
+// Package backend defines the native CLI boundary. A stream has one sender;
+// cancelling its context interrupts the current turn. Never retry a lost result.
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
+
+type Result struct {
+	Compacted bool            `json:"-"`
+	Text      string          `json:"result"`
+	Usage     json.RawMessage `json:"usage"`
+}
+type Stream interface {
+	Send(context.Context, string, func(string)) (Result, error)
+	Close()
+}
+
+const ToolMark = "\uE000"
+
+var ErrAccount = errors.New("native account not verified")
+var ErrProtocol = errors.New("unconfirmed native turn")
+
+type localKey struct{}
+
+func WithLocalOnly(ctx context.Context, local bool) context.Context {
+	return context.WithValue(ctx, localKey{}, local)
+}
+func LocalOnly(ctx context.Context) bool { v, _ := ctx.Value(localKey{}).(bool); return v }

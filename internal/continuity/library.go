@@ -192,6 +192,10 @@ func cut(s string, n int) string {
 	return s
 }
 func (l *Library) Lookup(query string) Context {
+	switch strings.TrimSpace(strings.ToLower(query)) {
+	case "안녕", "안녕하세요", "고마워", "감사합니다", "ㅇㅋ", "응", "네", "hi", "hello", "thanks", "ok":
+		return Context{}
+	}
 	out := Context{Terms: Terms(query), Local: domain.MatchString(query)}
 	if len(out.Terms) == 0 {
 		return out

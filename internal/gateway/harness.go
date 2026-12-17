@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"rolex/internal/telegram"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type harness struct {
@@ -79,8 +81,17 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 		return
 	}
 	history := "none"
+	recall := false
+	for _, word := range []string{"이전", "기억", "지난", "대화", "아까", "저번", "전에", "기존", "방금", "이어서", "다시", "그거", "계속"} {
+		if strings.Contains(query, word) {
+			recall = true
+			break
+		}
+	}
+	result.Hits = pickSources(result)
+
 	// Previous tasks and current jobs must not share implicit history.
-	if g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
+	if (recall || len(result.Hits) == 0 && !t.Resume) && g.db.CanRecall(*t) && (t.Scope == reader.Owner || reader.Groups[t.Scope]) {
 		terms := make([]string, 0, 5)
 		for _, w := range result.Terms {
 			if len(w) >= 3 {
@@ -112,8 +123,31 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	}
 	allowWeb := strings.Contains(query, "웹 검색") || strings.Contains(query, "웹검색") || strings.Contains(query, "인터넷 검색") || strings.Contains(strings.ToLower(query), "web search")
 	t.LocalOnly = result.Local && !allowWeb
-	fmt.Fprintf(os.Stderr, "seq=%d context_sources=%d history=%s local_only=%t\n", t.Seq, len(result.Hits), history, t.LocalOnly)
-	if len(result.Hits) == 0 && !result.Local {
+	var hits []continuity.Hit
+	size := 0
+	for _, hit := range result.Hits {
+		n := utf8.RuneCountInString(hit.Text)
+		if size+n > 1050 {
+			continue
+		}
+		name := "ref:" + hit.Kind + ":" + hit.Name
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(hit.Text)))
+		if seen, err := g.db.Supplied(*t, name, digest); err == nil && seen {
+			continue
+		}
+		if t.Supplied == nil {
+			t.Supplied = map[string]string{}
+		}
+		t.Supplied[name] = digest
+		hits = append(hits, hit)
+		size += n
+	}
+	result.Hits = hits
+	fmt.Fprintf(os.Stderr, "seq=%d context_sources=%d ref_chars=%d history=%s local_only=%t\n", t.Seq, len(hits), size, history, t.LocalOnly)
+	if len(result.Hits) == 0 {
+		if result.Local && !t.Resume {
+			t.Text = "사용자 홈랩 질문입니다. 내부 이름을 외부 웹에서 찾지 마세요.\n" + t.Text
+		}
 		return
 	}
 	var refs strings.Builder
@@ -126,4 +160,35 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	}
 	refs.WriteString("[참고자료 끝]\n사용자 요청\n")
 	t.Text = refs.String() + t.Text
+}
+
+// Prefer the deployment source for a known host. Only add a second document
+// when it covers a different search term. Never replace the original request.
+func pickSources(r continuity.Context) []continuity.Hit {
+	if len(r.Hits) == 0 {
+		return nil
+	}
+	first := 0
+	if r.Local {
+		for i, h := range r.Hits {
+			if h.Kind == "IaC" || h.Kind == "배치" {
+				first = i
+				break
+			}
+		}
+	}
+	selected := []continuity.Hit{r.Hits[first]}
+	body := strings.ToLower(selected[0].Name + " " + selected[0].Text)
+	for i, h := range r.Hits {
+		if i == first {
+			continue
+		}
+		other := strings.ToLower(h.Name + " " + h.Text)
+		for _, w := range r.Terms {
+			if !strings.Contains(body, w) && strings.Contains(other, w) {
+				return append(selected, h)
+			}
+		}
+	}
+	return selected
 }

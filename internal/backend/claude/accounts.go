@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"rolex/internal/backend"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,7 +18,7 @@ import (
 const First = "Claude-1-new"
 const Second = "Claude-2-new"
 
-var ErrAccount = errors.New("native account not verified")
+var ErrAccount = backend.ErrAccount
 
 type Identity struct{ Name, Fingerprint string }
 type Pair struct {

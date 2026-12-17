@@ -80,6 +80,7 @@ func (s Scope) Destination() map[string]any {
 }
 
 type Input struct {
+	Backend, Model               string // validated internally before persistence
 	Scope                        Scope
 	UpdateID, MessageID, ReplyID int64
 	Command, Text                string
@@ -183,7 +184,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 			cmd = key
 		case "/help", "/start", "/job", "/stop", "/new", "/receipt", "/jobs", "/status":
 			cmd = key
-		case "/model":
+		case "/model", "/backend":
 			if len(text) > len(word)+60 {
 				return Input{}, Denied
 			}

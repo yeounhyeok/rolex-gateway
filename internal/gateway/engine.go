@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
+	"rolex/internal/backend/codex"
 	"rolex/internal/session"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,6 +28,8 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
+	routing    bool
+	codex      codex.Config
 	harness    *harness
 	yolo       bool
 	Download   func(context.Context, string) ([]byte, error)
@@ -104,19 +109,26 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if in.Command == "/history" {
 		return g.queueHistory(in)
 	}
-	if in.Command == "/status" && in.Text == "" && g.live != nil {
+	if in.Command == "/backend" && !g.routing {
+		return store.Action{}, telegram.Denied
+	}
+	if g.routing && (in.Command == "/backend" || in.Command == "/model" || in.Command == "/status" && in.Text == "") {
+		if e = g.routeReply(&in); e != nil {
+			return store.Action{}, e
+		}
+	} else if in.Command == "/status" && in.Text == "" && g.live != nil {
 		in.Reply = "ROLEX · Telegram 직접 수신 · 설정 모델 " + g.Model()
 	}
-	if in.Reply != "" && g.yolo {
+	if in.Command == "/status" && in.Reply != "" && g.yolo {
 		in.Reply += "\nYOLO 기본 · 셸 실행 · 파일 읽기 및 수정"
 	}
-	if in.Reply != "" && g.yolo && in.Scope.Access == "research-owner" {
+	if in.Command == "/status" && in.Reply != "" && g.yolo && in.Scope.Access == "research-owner" {
 		in.Reply += "\nResearch Library 617 · 같은 토픽의 이전 답변과 연구 스킬 · 최종 답변 공개"
 	}
-	if in.Reply != "" && g.harness != nil && in.Scope.Profile == "main" {
+	if in.Command == "/status" && in.Reply != "" && g.harness != nil && in.Scope.Profile == "main" {
 		in.Reply += "\n로컬 자료 검색 · 기존 대화, 스킬, 홈랩 문서"
 	}
-	if in.Command == "/model" {
+	if in.Command == "/model" && !g.routing {
 		g.modelReply(&in)
 	}
 	if in.Command == "/stop" && in.Text == "" && g.history != nil && in.Scope == g.history.reader.Owner {
@@ -156,6 +168,11 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		g.mu.Unlock()
 		return e
 	}
+	if g.routing && t.Backend == "" {
+		t.Backend = "claude"
+		t.Model = g.Model()
+	}
+	claimed := time.Now()
 	k := lane{t.Scope, t.Job}
 	limit := 10 * time.Minute
 	if t.Job > 0 {
@@ -177,7 +194,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	priv := t.Job > 0 || t.Command != ""
 	accountUnavailable := func() error {
-		g.pool.Discard(t.Native)
+		g.pool.Discard(t.PoolKey())
 		fmt.Fprintf(os.Stderr, "seq=%d slot=%s account unavailable\n", t.Seq, t.Slot)
 		e := g.db.AccountUnavailable(t)
 		if errors.Is(e, store.Stale) && ctx.Err() != nil {
@@ -200,7 +217,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			if errors.Is(err, telegram.Denied) && g.policy().Allows(t.Scope, priv) {
 				return g.db.Reject(t)
 			}
-			g.pool.Discard(t.Native)
+			g.pool.Discard(t.PoolKey())
 			if e = g.db.Block(t); e != nil {
 				return e
 			}
@@ -209,7 +226,14 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	if g.harness != nil {
 		g.ground(ctx, &t, original)
-		ctx = claude.WithLocalOnly(ctx, t.LocalOnly)
+		if g.routing {
+			h, e := g.db.Handoff(t)
+			if e != nil {
+				return g.db.Reject(t)
+			}
+			t.Text = h + t.Text
+		}
+		ctx = backend.WithLocalOnly(ctx, t.LocalOnly)
 	}
 	if t.FileID != "" {
 		if g.Download == nil {
@@ -220,7 +244,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			return g.db.MediaFailure(t)
 		}
 		var ok bool
-		ctx, ok = claude.WithAttachment(ctx, t.FileType, data)
+		ctx, ok = backend.WithAttachment(ctx, t.FileType, data)
 		if !ok {
 			return g.db.MediaFailure(t)
 		}
@@ -240,10 +264,23 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			}()
 		}
 	}
-	result, err := g.pool.Turn(ctx, t.Native, t.Slot, func() (session.Stream, error) {
+	prepared := time.Now()
+	firstMS := int64(-1)
+	cold := false
+	if delta != nil {
+		emit := delta
+		delta = func(piece string) {
+			if firstMS < 0 && !strings.HasPrefix(piece, backend.ToolMark) && strings.TrimSpace(piece) != "" {
+				firstMS = time.Since(claimed).Milliseconds()
+			}
+			emit(piece)
+		}
+	}
+	result, err := g.pool.Turn(ctx, t.PoolKey(), t.Slot, func() (session.Stream, error) {
 		if !g.policy().Allows(t.Scope, priv) {
 			return nil, telegram.Denied
 		}
+		cold = true
 		return g.open(t)
 	}, t.Text, delta, func() error {
 		if !g.policy().Allows(t.Scope, priv) {
@@ -252,7 +289,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		return ctx.Err()
 	})
 	if !g.policy().Allows(t.Scope, priv) || errors.Is(err, telegram.Denied) {
-		g.pool.Discard(t.Native)
+		g.pool.Discard(t.PoolKey())
 		e = g.db.Block(t)
 		if errors.Is(e, store.Stale) && ctx.Err() != nil {
 			return nil
@@ -268,11 +305,12 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	confirmed := err == nil && ctx.Err() == nil
 	if g.live != nil {
-		fmt.Fprintf(os.Stderr, "seq=%d slot=%s confirmed=%t resume=%t\n", t.Seq, t.Slot, confirmed, t.Resume)
+		fmt.Fprintf(os.Stderr, "seq=%d slot=%s confirmed=%t resume=%t cold=%t prepare_ms=%d first_text_ms=%d total_ms=%d\n", t.Seq, t.Slot, confirmed, t.Resume, cold, prepared.Sub(claimed).Milliseconds(), firstMS, time.Since(claimed).Milliseconds())
 	}
+	t.Compacted = result.Compacted
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
 	if e != nil || !confirmed {
-		g.pool.Discard(t.Native)
+		g.pool.Discard(t.PoolKey())
 	}
 	if errors.Is(e, store.Stale) && ctx.Err() != nil {
 		return nil
@@ -305,7 +343,11 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 	if ((d.Command == "/tool" || d.Command == "/approve" || d.Command == "/deny") && !g.localAllows(d.Scope)) || (g.admit != nil && !g.admit(d.Scope)) || !g.policy().Allows(d.Scope, d.Job > 0 || d.Command != "") {
 		return g.db.CompleteDelivery(d, 0, true)
 	}
+	sending := time.Now()
 	id, err := send(ctx, d)
+	if g.routing {
+		fmt.Fprintf(os.Stderr, "seq=%d delivery_ms=%d\n", d.Seq, time.Since(sending).Milliseconds())
+	}
 	if err != nil || id <= 0 {
 		id = 0
 		if err == nil {

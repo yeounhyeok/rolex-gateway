@@ -39,6 +39,18 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	if e != nil {
 		return e
 	}
+	// A Codex-only conversation has no Claude ID on disk until its first Claude turn.
+	if opened && t.Backend == "claude" {
+		var codexOnly bool
+		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend='codex') AND NOT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend='claude')", t.Native, t.Native).Scan(&codexOnly)
+		if e != nil {
+			return e
+		}
+		if codexOnly {
+			opened = false
+			t.Resume = false
+		}
+	}
 	var chosen Candidate
 	if slot.Valid {
 		for _, x := range pair {

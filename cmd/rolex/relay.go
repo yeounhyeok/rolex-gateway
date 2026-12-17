@@ -188,6 +188,11 @@ func relay() error {
 	if e = g.AttachHarness(library, topics, c.guards(wire)); e != nil {
 		return e
 	}
+	cfg := installedCodex(ctx, home, root)
+	if e = g.EnableRouting(cfg); e != nil {
+		return e
+	}
+	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d\n", g.Model(), len(cfg.Models))
 	go library.Warm()
 	g.Download = wire.Download
 	wake, wait := worker.Direct(ctx, g)
