@@ -17,7 +17,6 @@ override=units/'hermes-gateway.service.d/50-rolex.conf'
 legacy=home/'.local/share/rolex-backups/direct-20261217'
 binary=src.parent/'bin/direct'
 r='rolex.service'
-h='hermes-gateway.service'
 def ctl(*args,check=True):
     return subprocess.run(['systemctl','--user',*args],check=check)
 def install(file,path,mode=0o600):
@@ -84,20 +83,6 @@ def ready(timeout=95):
             return True
         time.sleep(2)
     return False
-def rollback():
-    db_idle()
-    workers_idle()
-    db_idle()
-    ctl('stop',r)
-    ctl('stop',h)
-    if override.exists():override.replace(root/'research-override.disabled')
-    install(legacy/'rolex.service',units/r)
-    install(legacy/'keepalive.sh',root/'keepalive.sh',0o700)
-    install(legacy/'enabled',root/'enabled')
-    ctl('daemon-reload')
-    ctl('start',h,r)
-    subprocess.run([home/'.hermes/hermes-agent/venv/bin/python','-B',root/'launch.py','health'],check=True)
-    print('legacy relay restored')
 def apply(digest):
     if hashlib.sha256(binary.read_bytes()).hexdigest()!=digest:
         raise SystemExit('build mismatch')
@@ -137,8 +122,8 @@ if __name__=='__main__':
     if sys.argv[1:]==['--restart-check']:
         restart_check()
     elif sys.argv[1:]==['--rollback']:
-        rollback()
+        raise SystemExit('legacy relay retired; deploy a verified direct build with --install and retain the live database')
     elif len(sys.argv)==3 and sys.argv[1]=='--install':
         apply(sys.argv[2])
     else:
-        raise SystemExit('use --install <approved build SHA-256> or --rollback')
+        raise SystemExit('use --install <approved build SHA-256>')
