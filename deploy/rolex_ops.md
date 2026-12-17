@@ -11,6 +11,10 @@ description: ROLEX 운영 지침, 핫 리로드, 재시작, 중단 복구, 모�
 - Go 실행 파일만 바뀌면 다음 절차를 사용합니다. 배포 파일·유닛·도우미가 함께 바뀌면 install.yml 전체를 적용하세요. `~/work/rolex-gateway`에서 `python3 -B deploy/stage.py`를 실행하면 테스트한 빌드가 배포 대기열에 들어갑니다. `systemctl --user status rolex-update.service`로 확인합니다. 진행 중인 요청, 미발송 답변과 기존 소비자의 자식 프로세스를 먼저 확인하세요. 실행기 내부에서 자신의 재시작을 기다리면 작업이 끝나지 않으므로 등록 후 답변을 마치세요. 기존 서비스 강제 종료, 중복 폴링, 임의의 바이너리 덮어쓰기를 피하세요.
 - `sha256sum ~/.rolex/direct /proc/$(systemctl --user show -p MainPID --value rolex.service)/exe`와 승인 빌드 해시를 대조하고 `python3 -B ~/.rolex/health.py --cron --legacy` 및 `journalctl --user -u rolex.service -n 25`의 getUpdates 상태를 확인하세요. 경로나 로그 원문은 그룹에 올리지 마세요.
 
+## 텔레그램에서 재시작
+
+`/restart`는 현재 설치된 ROLEX를 재시작합니다. 접수 확인 후 실행 중인 요청과 전송 대기열이 비고 서비스의 자식 프로세스가 안전할 때 정상 종료합니다. systemd가 다시 시작하면 첫 수신 확인 후 접수 메시지를 갱신합니다. `/status`에서 재시작 대기가 계속되면 요청과 자식 프로세스를 확인하세요. 독립 백그라운드 서비스와 기존 대화는 유지됩니다. `/new`는 대화만 초기화합니다.
+
 ## 응답 지연 점검
 
 첫 문장이 늦으면 모델의 압축 시작·완료 이벤트, 첫 본문, 셸 실행과 Telegram 전송 시간을 구분하세요. 자동 압축은 모델별 유효 컨텍스트의 75%입니다. Codex는 시작·재개 시 적용한 창과 작업 기록의 `model_context_window`를 대조하세요. Claude 구독·API·예약 작업은 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75`를 확인하세요. 전체 환경 변수나 프롬프트를 출력하지 마세요.

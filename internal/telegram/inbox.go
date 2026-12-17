@@ -173,6 +173,11 @@ func (p Policy) Admit(u Update) (Input, error) {
 			return Input{}, Denied
 		}
 		switch key {
+		case "/restart":
+			if text != word || m.FileID != "" || m.Caption != "" || len(m.ForwardOrigin) != 0 || m.ViaBot != nil {
+				return Input{}, Denied
+			}
+			cmd = key
 		case "/tool", "/approve", "/deny":
 			if !dm || (key == "/tool") == botReply {
 				return Input{}, Denied

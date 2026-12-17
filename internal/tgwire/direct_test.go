@@ -11,6 +11,27 @@ import (
 	"testing"
 )
 
+func TestDirectStartupPoll(t *testing.T) {
+	var n atomic.Int32
+	c := local(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Timeout *int }
+		json.NewDecoder(r.Body).Decode(&req)
+		want := 18
+		if n.Add(1) == 1 {
+			want = 0
+		}
+		if req.Timeout == nil || *req.Timeout != want {
+			t.Error("wrong poll timeout")
+		}
+		fmt.Fprint(w, `{"ok":true,"result":[]}`)
+	})
+	for range 2 {
+		if err := c.PollDirect(bounded(t), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDirectCommitBoundary(t *testing.T) {
 	var n atomic.Int32
 	c := local(t, func(w http.ResponseWriter, r *http.Request) {

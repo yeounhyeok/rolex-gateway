@@ -90,6 +90,7 @@ func Open(dir string) (*Store, error) {
  UPDATE inbox SET state='expired' WHERE (cmd='/tool' AND state='proposed') OR (cmd='/approve' AND state='queued');
  INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,'작업 도중 중단되어 결과를 확인할 수 없습니다. 다시 실행하지 않았습니다.' FROM inbox WHERE cmd='/approve' AND state='running';
  UPDATE outbox SET state='blocked' WHERE state='pending' AND seq IN (SELECT seq FROM inbox WHERE cmd='/tool' AND state='expired');
+ UPDATE outbox SET state='restart_ready' WHERE state='restart_wait';
  UPDATE scheduled_runs SET state='unknown' WHERE state='running';
  INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,printf('#%d · 실행기가 중단되어 결과를 확인할 수 없습니다. 중복 실행을 막기 위해 멈췄습니다.',job) FROM inbox WHERE job>0 AND state='running';
  DELETE FROM bindings WHERE (scope,job) IN (SELECT scope,job FROM inbox WHERE state='running' AND cmd<>'/approve');
@@ -202,7 +203,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		a.Job = a.Seq
 	case "":
 		if in.ReplyID != 0 {
-			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state='sent' UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/jobs','/model','/backend','/new','/stop','/now','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
+			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state IN ('sent','restart_wait','restart_ready') UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/jobs','/model','/backend','/new','/restart','/stop','/now','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
 			if errors.Is(e, sql.ErrNoRows) {
 				state = "rejected"
 				reply = "이 대화에서 확인할 수 없는 답장입니다."
@@ -245,7 +246,13 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		}
 	case "/help", "/start":
 		state = "done"
-		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
+		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /restart 작업 후 ROLEX 재시작(대화 유지) · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
+	case "/restart":
+		if in.Text != "" || in.FileID != "" || in.FromPicker {
+			return a, telegram.Denied
+		}
+		state = "done"
+		reply = "🔄 ROLEX 재시작을 접수했습니다. 진행 중인 작업과 대기 중인 답변을 마치면 재시작합니다. 대화와 독립 백그라운드 작업은 유지됩니다."
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
 		if e == nil && in.Command == "/status" && in.Reply != "" {

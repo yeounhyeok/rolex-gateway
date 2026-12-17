@@ -38,6 +38,8 @@ def workers_idle():
     folder=Path('/sys/fs/cgroup'+group)
     for procs in [folder/'cgroup.procs', *folder.glob('**/*/cgroup.procs')]:
         for pid in procs.read_text().split():
+            if pid == str(os.getpid()):
+                continue  # the read-only restart check may run in rolex.service
             proc=Path('/proc')/pid
             try:
                 path=(proc/'exe').readlink()
@@ -54,6 +56,15 @@ def workers_idle():
             if path==(home/'.local/bin/claude').resolve() and (b'--max-turns' in argv or b'auth' in argv):
                 continue
             raise SystemExit(f'active child process in ROLEX service (pid {pid}), deferring restart')
+
+def restart_check():
+    # Do not exit a manually started gateway or one without automatic restart.
+    raw=subprocess.check_output(['systemctl','--user','show',r,'-p','MainPID','-p','Restart','-p','ControlGroup'],text=True)
+    info=dict(line.split('=',1) for line in raw.splitlines() if '=' in line)
+    if (info.get('MainPID')!=str(os.getppid()) or info.get('Restart')!='always'
+            or not info.get('ControlGroup','').endswith('/'+r)):
+        raise SystemExit('ROLEX is not supervised for automatic restart')
+    workers_idle()
 
 def db_idle(backup=None):
     db=sqlite3.connect((root/'rolex.db').as_uri()+'?mode=ro',uri=True)
@@ -123,7 +134,9 @@ def apply(digest):
         raise
 if __name__=='__main__':
     os.umask(0o077)
-    if sys.argv[1:]==['--rollback']:
+    if sys.argv[1:]==['--restart-check']:
+        restart_check()
+    elif sys.argv[1:]==['--rollback']:
         rollback()
     elif len(sys.argv)==3 and sys.argv[1]=='--install':
         apply(sys.argv[2])

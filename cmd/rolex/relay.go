@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -270,6 +271,12 @@ func relay() error {
 	g.Download = wire.Download
 	g.Media = &gateway.Media{Root: root, Python: filepath.Join(home, ".local/share/rolex/stt/bin/python"), Decoder: filepath.Join(root, "media.py")}
 	g.Typing = wire.Typing
+	g.RestartCheck = func(parent context.Context) error {
+		check, stop := context.WithTimeout(parent, 3*time.Second)
+		defer stop()
+		// Same child-process guard as a deployment. No chat-provided arguments.
+		return exec.CommandContext(check, "/usr/bin/python3", "-I", "-B", filepath.Join(home, "work/rolex-gateway/deploy/activate.py"), "--restart-check").Run()
+	}
 	watchDone := make(chan struct{})
 	go func() { defer close(watchDone); watchBackground(ctx, db) }()
 	wake, wait := worker.Direct(ctx, g)
@@ -278,6 +285,7 @@ func relay() error {
 	defer func() { cancel(); <-pollDone; <-watchDone; wait() }()
 	fmt.Fprintf(os.Stderr, "ROLEX direct ready: owner YOLO DM + both forums (%d topic rules); registered forum peers, per-sender sessions\n", len(topics))
 	edits := liveEdits{}
+	var retryRestart time.Time
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -298,6 +306,9 @@ func relay() error {
 					if safe := sharedBody(d.Body); safe != d.Body {
 						d.Body, d.ModelLabel, d.Export = safe, "", ""
 					}
+				}
+				if d.Command == "/restart" && d.EditID > 0 {
+					return d.EditID, wire.Edit(ctx, d.Scope, d.EditID, d.Body)
 				}
 				sendExports(ctx, root, &d, wire, g.AudienceOK)
 				if d.Picker && g.AudienceOK(ctx, d.Scope) {
@@ -342,6 +353,15 @@ func relay() error {
 			})
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				fmt.Fprintln(os.Stderr, "telegram delivery unconfirmed; no automatic replay")
+			}
+			if !time.Now().Before(retryRestart) {
+				if retiring, err := g.TryRestart(ctx, cancel); retiring {
+					fmt.Fprintln(os.Stderr, "ROLEX restart requested, workers drained")
+					return nil
+				} else if err != nil {
+					fmt.Fprintln(os.Stderr, "ROLEX restart deferred: checking supervisor and remaining workers")
+					retryRestart = time.Now().Add(5 * time.Second)
+				}
 			}
 		}
 	}

@@ -83,3 +83,20 @@ func (s *Store) BotTurnAllowed(scope telegram.Scope, peers map[int64]bool) (bool
 	}
 	return count < 3, rows.Err()
 }
+
+// ConfirmRestart is called after the first successful poll. Open marks only
+// acknowledgements from the previous process as ready, never this poll's.
+func (s *Store) ConfirmRestart() error {
+	_, err := s.db.Exec(`UPDATE outbox SET state='pending',body='✅ ROLEX 재시작 완료 · 텔레그램 수신 정상 · 대화 유지'
+        WHERE state='restart_ready' AND sent_id>0 AND seq IN (SELECT seq FROM inbox WHERE cmd='/restart')`)
+	return err
+}
+
+// Independent background units survive a gateway restart. Their completion
+// records will be reconciled by the next process if they finish meanwhile.
+func (s *Store) RestartIdle() (bool, error) {
+	var idle bool
+	err := s.db.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM inbox WHERE state IN ('running','queued'))
+        AND NOT EXISTS(SELECT 1 FROM outbox WHERE state IN ('pending','sending','restart_ready'))`).Scan(&idle)
+	return idle, err
+}

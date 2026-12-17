@@ -21,11 +21,12 @@ import (
 
 // Client can send while polling. Do not copy it or switch engines mid-stream.
 type Client struct {
-	botID    int64
-	endpoint string
-	http     *http.Client
-	poll     sync.Mutex
-	offset   int64
+	botID        int64
+	endpoint     string
+	http         *http.Client
+	poll         sync.Mutex
+	offset       int64
+	polledDirect bool
 }
 
 // New does no I/O. The token must belong to the same bot as the engine policy.

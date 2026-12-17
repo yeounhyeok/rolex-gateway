@@ -30,34 +30,37 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
-	Typing       func(context.Context, telegram.Scope) error
-	pulses       map[[2]int64]time.Time
-	PeerActive   func(context.Context, telegram.Scope) bool
-	routing      bool
-	codex        codex.Config
-	api          claude.API
-	usageSummary func() string
-	harness      *harness
-	yolo         bool
-	RecallPath   string
-	Refresh      func() continuity.Profile
-	Media        *Media
-	Download     func(context.Context, string) ([]byte, error)
-	history      *privateHistory
-	local        *LocalTools
-	db           *store.Store
-	policy       func() telegram.Policy // immutable snapshots
-	open         Factory
-	pool         *session.Pool
-	mu           sync.Mutex
-	active       map[lane]run
-	delivering   sync.Mutex
-	prepare      func(*store.Turn) error
-	admit        func(telegram.Scope) bool
-	mmu          sync.Mutex
-	model        string
-	saveModel    func(string)
-	live         map[int64]*Live // nil unless the agent engine enables streaming
+	RestartCheck   func(context.Context) error
+	restartPending bool
+	draining       bool
+	Typing         func(context.Context, telegram.Scope) error
+	pulses         map[[2]int64]time.Time
+	PeerActive     func(context.Context, telegram.Scope) bool
+	routing        bool
+	codex          codex.Config
+	api            claude.API
+	usageSummary   func() string
+	harness        *harness
+	yolo           bool
+	RecallPath     string
+	Refresh        func() continuity.Profile
+	Media          *Media
+	Download       func(context.Context, string) ([]byte, error)
+	history        *privateHistory
+	local          *LocalTools
+	db             *store.Store
+	policy         func() telegram.Policy // immutable snapshots
+	open           Factory
+	pool           *session.Pool
+	mu             sync.Mutex
+	active         map[lane]run
+	delivering     sync.Mutex
+	prepare        func(*store.Turn) error
+	admit          func(telegram.Scope) bool
+	mmu            sync.Mutex
+	model          string
+	saveModel      func(string)
+	live           map[int64]*Live // nil unless the agent engine enables streaming
 }
 
 func New(db *store.Store, p func() telegram.Policy, open Factory) *Engine {
@@ -84,6 +87,9 @@ func (g *Engine) Consume(u telegram.Update) (store.Action, error) { return g.ing
 func (g *Engine) ingest(u telegram.Update, polling bool) (store.Action, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.draining {
+		return store.Action{}, context.Canceled
+	}
 	p := g.policy()
 	if polling && (p.Bot == "" || p.BotID <= 0 || len(p.Chats) == 0 || u.Message == nil || u.ID < 0) {
 		return store.Action{}, errors.New("poll policy or update unavailable")
@@ -116,6 +122,9 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 			in.ReplyID = 0
 		}
 	}
+	if in.Command == "/restart" && g.RestartCheck == nil {
+		return store.Action{}, telegram.Denied
+	}
 	if in.Command == "/skill" && g.prepare == nil {
 		return store.Action{}, telegram.Denied
 	}
@@ -131,6 +140,9 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 		}
 	} else if in.Command == "/status" && in.Text == "" && g.live != nil {
 		in.Reply = "ROLEX · Telegram 직접 수신 · 설정 모델 " + g.Model()
+	}
+	if in.Command == "/status" && in.Text == "" && g.restartPending {
+		in.Reply += "\n🔄 ROLEX 재시작 대기 중"
 	}
 	if in.Command == "/status" && in.Reply != "" && g.yolo {
 		in.Reply += "\nYOLO 기본 · 셸 실행 · 파일 읽기 및 수정"
@@ -467,7 +479,7 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 		defer os.RemoveAll(filepath.Join(g.Media.Root, "outgoing", d.Export))
 	}
 	if !g.AudienceOK(ctx, d.Scope) {
-		if d.Command == "/history" || d.Command == "/memory" {
+		if d.Command == "/history" || d.Command == "/memory" || d.Command == "/restart" {
 			return g.db.CompleteDelivery(d, 0, true)
 		}
 		d.ModelLabel = ""
@@ -493,6 +505,11 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 	}
 	if e = g.db.CompleteDelivery(d, id, false); e != nil {
 		return e
+	}
+	if err == nil && d.Command == "/restart" && d.EditID == 0 {
+		g.mu.Lock()
+		g.restartPending = true
+		g.mu.Unlock()
 	}
 	return err
 }

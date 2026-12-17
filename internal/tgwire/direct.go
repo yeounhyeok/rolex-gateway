@@ -51,13 +51,19 @@ func (c *Client) PollDirect(ctx context.Context, accept func(Incoming, json.RawM
 	}
 	defer c.poll.Unlock()
 	var rows []json.RawMessage
-	request := map[string]any{"offset": c.offset, "limit": 20, "timeout": 18, "allowed_updates": []string{"message", "edited_message", "callback_query"}}
+	// Confirm readiness immediately after a restart, even in a quiet chat.
+	timeout := 18
+	if !c.polledDirect {
+		timeout = 0
+	}
+	request := map[string]any{"offset": c.offset, "limit": 20, "timeout": timeout, "allowed_updates": []string{"message", "edited_message", "callback_query"}}
 	if e := c.post(ctx, "getUpdates", request, &rows); e != nil {
 		return e
 	}
 	if rows == nil || len(rows) > 20 {
 		return errResponse
 	}
+	c.polledDirect = true
 	batch := make([]Incoming, len(rows))
 	prev := int64(-1)
 	for i, row := range rows {
