@@ -407,13 +407,12 @@ func TestInstalledSkillInventory(t *testing.T) {
 		t.SkipNow()
 	}
 	home, _ := os.UserHomeDir()
-	h := filepath.Join(home, ".hermes")
 	cfg := relayConfig{Owner: 42, Group: -10, Research: -11, BotID: 100, Since: 1, Topics: []int64{1}, ResearchMembers: map[int64]bool{44: false, 45: true}}
 	_, o, topics, err := cfg.scopes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := liveProfile(h, o, topics, "ROLEX")
+	p := liveProfile(filepath.Join(home, ".rolex"), o, topics, "ROLEX")
 	n, fullChars, previewChars := 0, 0, 0
 	for sc := range topics {
 		if sc.Sender != 44 {

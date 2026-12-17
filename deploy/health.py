@@ -19,13 +19,18 @@ if '--cron' in sys.argv:
     paths = sorted((root / 'cron').glob('*.json'))
     if not paths:
         raise SystemExit('no schedule')
-    active = 0
+    active = waiting = 0
     for path in paths:
         job = json.loads(path.read_text())
+        unit = 'rolex-cron@' + path.stem + '.timer'
         if not job['enabled']:
+            if job.get('retired_at') and any(subprocess.call(['systemctl','--user',check,'--quiet',unit])==0
+                                             for check in ('is-active','is-enabled')):
+                raise SystemExit('retired timer still scheduled: ' + job['name'])
             continue
         active += 1
-        unit = 'rolex-cron@' + path.stem + '.timer'
+        if not job.get('last_finished_at') and job['last_status']=='ok':
+            waiting += 1
         for check in ('is-active','is-enabled'):
             if subprocess.call(['systemctl','--user',check,'--quiet',unit]):
                 raise SystemExit('timer not ready: ' + job['name'])
@@ -34,7 +39,7 @@ if '--cron' in sys.argv:
             raise SystemExit('check last occurrence: ' + job['name'])
     if not active:
         raise SystemExit('no enabled timers')
-    print('rolex timers OK',active)
+    print('rolex timers ready',active,'awaiting first result',waiting)
 
 if '--legacy' in sys.argv:
     state = json.loads((Path.home()/'.hermes/gateway_state.json').read_text())

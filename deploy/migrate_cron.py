@@ -11,7 +11,8 @@ import sys
 import time
 
 import yaml
-from rolex_cron import HOME, ROOT, STATE, SCRIPTS, calendar, now, save, write
+from seed_runtime import seed
+from rolex_cron import HOME, ROOT, STATE, SCRIPTS, BACKUPS, calendar, now, save, write
 from retire_discord import strip_discord
 
 HERE = Path(__file__).resolve().parent
@@ -20,6 +21,7 @@ JOBS = H / 'cron/jobs.json'
 CONFIG = H / 'config.yaml'
 UNITS = HOME / '.config/systemd/user'
 LEGACY = 'hermes-gateway.service'
+RETIRED = {'audiomuse_watch.py', 'v5_step10_check.sh'}
 OVERRIDE = UNITS / (LEGACY + '.d/60-rolex-api.conf')
 
 
@@ -61,8 +63,11 @@ def prepare(data, group):
         if chat != group or thread <= 0:
             raise ValueError('unexpected destination')
         script = j.get('monitor_script') or j.get('script')
+        if script in RETIRED:
+            continue
         if script:
-            if not re.fullmatch(r'[\w-]+\.(py|sh)', script) or not (SCRIPTS / script).is_file():
+            folder = BACKUPS if script == 'homelab_weekly_backup.sh' else SCRIPTS
+            if not re.fullmatch(r'[\w-]+\.(py|sh)', script) or not (folder / script).is_file():
                 raise ValueError('missing script')
         if j.get('monitor_script') and not j.get('monitor_state', {}).get('last_output_hash'):
             raise ValueError('missing change detector baseline')
@@ -72,7 +77,7 @@ def prepare(data, group):
         when = calendar(rec)[0]
         subprocess.run(['systemd-analyze','calendar',when], stdout=subprocess.DEVNULL, check=True)
         records[ident] = rec
-    if len(records) != 7:
+    if len(records) != 5:
         raise ValueError('unexpected active set')
     return records
 
@@ -118,6 +123,7 @@ def plan():
 
 
 def migrate():
+    seed(HOME)
     plan()
     idle()
     backup = HOME / '.local/share/rolex-backups' / ('cron-' + str(int(time.time())))
@@ -146,7 +152,9 @@ def migrate():
             ctl('enable', *names)
             stamp = now().isoformat()
             for j in data['jobs']:
-                if j['id'] in records:
+                if j.get('enabled') and (j.get('monitor_script') or j.get('script')) in RETIRED:
+                    j.update(enabled=False, state='paused', paused_at=stamp, paused_reason='Completed one-off monitor')
+                elif j['id'] in records:
                     j.update(enabled=False, state='paused', paused_at=stamp, paused_reason='Transferred to ROLEX')
             data['updated_at'] = stamp
             write(OVERRIDE, (HERE / OVERRIDE.name).read_text())

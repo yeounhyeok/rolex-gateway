@@ -12,7 +12,6 @@ import (
 func TestHotProfile(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".rolex")
-	h := filepath.Join(home, ".hermes")
 	dir := filepath.Join(root, "skills", "devops", "updated")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -25,7 +24,7 @@ func TestHotProfile(t *testing.T) {
 		}
 	}
 	set("persona.md", "first")
-	refresh := refreshProfile(h, s, nil, liveProfile(h, s, nil, "first"), &continuity.Library{})
+	refresh := refreshProfile(root, s, nil, liveProfile(root, s, nil, "first"), &continuity.Library{})
 	a, _ := refresh().Prompt(s)
 	if !strings.Contains(a, "30초 이상") || !strings.Contains(a, "deploy/background.py") {
 		t.Fatal("independent long commands must be handed off at launch")

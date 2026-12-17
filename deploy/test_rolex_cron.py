@@ -86,7 +86,7 @@ class CronTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(rc,'ROOT',Path(d)), patch.object(rc.urllib.request,'urlopen') as send:
             rc.save(Path(d)/'telegram.json',dict(Group=-22,Token='test'))
             for thread in (1,199):
-                send.return_value=BytesIO(b'{"ok":true,"result":{"chat":{"id":-22}}}')
+                send.return_value=BytesIO(json.dumps(dict(ok=True,result=dict(chat=dict(id=-22),message_thread_id=thread))).encode())
                 rc.notify(dict(name='probe',chat=-22,thread=thread),'sample')
                 payload=parse_qs(send.call_args.args[1].decode())
                 self.assertEqual(payload.get('message_thread_id'),None if thread==1 else ['199'])
@@ -94,6 +94,20 @@ class CronTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rc.notify(dict(name='probe',chat=-23,thread=199),'sample')
             self.assertEqual(send.call_count,2)
+
+    def test_wrong_topic(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(rc,'ROOT',Path(d)), patch.object(rc.urllib.request,'urlopen') as send:
+            rc.save(Path(d)/'telegram.json',dict(Group=-22,Token='test'))
+            send.return_value=BytesIO(b'{"ok":true,"result":{"chat":{"id":-22},"message_thread_id":8}}')
+            with self.assertRaisesRegex(RuntimeError,'topic'):
+                rc.notify(dict(name='probe',chat=-22,thread=199),'sample')
+
+    def test_retired_timer(self):
+        self.job.update(last_status='ok')
+        self.assertEqual(rc.status(self.job),'awaiting-first-run')
+        self.job.update(enabled=False,retired_at=self.anchor.isoformat())
+        self.assertEqual(rc.status(self.job),'retired')
+        self.assertFalse(rc.claim(self.job,self.anchor+timedelta(days=10)))
 
     def test_silent(self):
         with patch.object(rc.urllib.request,'urlopen') as send:

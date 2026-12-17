@@ -42,7 +42,7 @@ func testHarness(t *testing.T, research bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	profile := liveProfile(h, owner, topics, "fixture")
+	profile := liveProfile(root, owner, topics, "fixture")
 	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
 	defer cancel()
 	db, e := store.Open(filepath.Join(t.TempDir(), "db"))
@@ -59,7 +59,7 @@ func testHarness(t *testing.T, research bool) {
 		t.Fatal(e)
 	}
 	defer g.Close()
-	if g.AttachHistory(owner, h, filepath.Join(root, "history.json")) != nil || g.AttachHarness(liveLibrary(home, h), topics, c.guards(wire)) != nil {
+	if g.AttachHistory(owner, h, filepath.Join(root, "history.json")) != nil || g.AttachHarness(liveLibrary(home, root), topics, c.guards(wire)) != nil {
 		t.Fatal("harness")
 	}
 	uid := int64(41)

@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: e955aa9bb6e29fc30cd8f61810903466d29f1c1ca8233761f73339ba44cad9a3
+    digest: b328c95832604b9cb302a3a40c6335ccee59a76f74db6e57cdcbffa304cd5d2b
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -18,6 +18,10 @@
         path: /home/ubuntu/.rolex/direct
         checksum_algorithm: sha256
       register: live
+    - name: Seed local memory, style and independent scheduler scripts once
+      ansible.builtin.command: /usr/bin/python3 -B {{ repo }}/deploy/seed_runtime.py
+      register: local_seed
+      changed_when: local_seed.stdout != ""
     - name: Prepare the ROLEX Linux inspection skill
       ansible.builtin.file:
         path: /home/ubuntu/.rolex/skills/devops/rolex-probe
@@ -86,6 +90,7 @@
         mode: '0700'
       loop:
         - rolex_cron.py
+        - legacy_env.py
         - retire_discord.py
         - health.py
       when: schedules.stat.isdir | default(false)
