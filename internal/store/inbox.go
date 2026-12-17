@@ -207,6 +207,11 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		reply = "ROLEX · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 목록 · /continue #번호 요청 · /now 끼어들기 · /queue 대기"
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
+		if e == nil && in.Command == "/status" && in.Reply != "" {
+			var active, waiting int
+			e = tx.QueryRow("SELECT count(*) FILTER(WHERE state='running'),count(*) FILTER(WHERE state='queued') FROM inbox WHERE scope=? AND job=0 AND seq!=?", key, a.Seq).Scan(&active, &waiting)
+			reply = fmt.Sprintf("%s\n이 대화에서 처리 중 %d건 · 대기 %d건\n%s", in.Reply, active, waiting, reply)
+		}
 		if e != nil {
 			return a, e
 		}

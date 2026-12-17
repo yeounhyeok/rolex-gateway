@@ -25,7 +25,7 @@ func jobStatus(tx *sql.Tx, key, arg string) (string, error) {
 		return "", e
 	}
 	defer rows.Close()
-	labels := map[string]string{"running": "진행 중", "queued": "대기 중", "unknown": "결과 미확인 · 자동 재실행 안 함", "blocked": "권한 확인 필요", "cancelled": "중단됨", "rejected": "실행 보류", "done": "완료"}
+	labels := map[string]string{"running": "진행 중", "queued": "대기 중", "unknown": "결과 미확인 · 자동 재실행 안 함", "blocked": "권한 확인 필요", "cancelled": "중단됨", "rejected": "실행 보류", "refused": "모델 인증 또는 한도 확인 필요", "done": "완료"}
 	var lines []string
 	for rows.Next() {
 		var job, age int64

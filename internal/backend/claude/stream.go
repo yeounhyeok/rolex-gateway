@@ -98,7 +98,7 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 				lease.Close()
 			}
 		}()
-		if syscall.Flock(int(lease.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil {
+		if syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 			return nil, ErrAccount
 		}
 	}

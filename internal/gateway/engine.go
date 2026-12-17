@@ -91,6 +91,9 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if in.Command == "/history" {
 		return g.queueHistory(in)
 	}
+	if in.Command == "/status" && in.Text == "" && g.live != nil {
+		in.Reply = "ROLEX · Telegram 직접 수신 · 설정 모델 " + g.Model()
+	}
 	if in.Command == "/model" {
 		g.modelReply(&in)
 	}
@@ -153,6 +156,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	priv := t.Job > 0 || t.Command != ""
 	accountUnavailable := func() error {
 		g.pool.Discard(t.Native)
+		fmt.Fprintf(os.Stderr, "seq=%d slot=%s account unavailable\n", t.Seq, t.Slot)
 		e := g.db.AccountUnavailable(t)
 		if errors.Is(e, store.Stale) && ctx.Err() != nil {
 			return nil
@@ -206,7 +210,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			}()
 		}
 	}
-	result, err := g.pool.Turn(ctx, t.Native, func() (session.Stream, error) {
+	result, err := g.pool.Turn(ctx, t.Native, t.Slot, func() (session.Stream, error) {
 		if !g.policy().Allows(t.Scope, priv) {
 			return nil, telegram.Denied
 		}

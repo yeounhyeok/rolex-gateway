@@ -1,0 +1,34 @@
+"""Manage commands only in the owner's DM and the owner's forum."""
+import json
+import os
+import sys
+from pathlib import Path
+from check import api
+
+common=[
+    ("help","ROLEX 명령어 안내"),("model","현재 모델 확인 또는 변경"),("new","새 대화 시작"),
+    ("stop","대화 중단 또는 작업 번호로 중단"),("job","별도 작업 시작"),("jobs","작업 목록"),
+    ("status","작업 상태 조회"),("continue","작업 이어서 진행 · #번호 요청"),("receipt","작업 결과 요약 · 번호"),
+    ("now","현재 답변을 끊고 바로 질문"),("queue","질문을 대기열에 추가")]
+private=[("history","이전 대화 검색"),("skill","허용된 스킬 실행"),("tool","전용 공간 작업 제안"),("approve","제안에 답장하여 승인"),("deny","제안에 답장하여 거절")]
+root=Path.home()/'.rolex'
+cfg=json.loads((root/'telegram.json').read_text())
+token=cfg['Token']
+os.umask(0o077)
+for name in ('Owner','Group'):
+    scope=json.dumps({'type':'chat','chat_id':cfg[name]})
+    before=api(token,'getMyCommands',scope=scope)
+    backup=root/('commands-before-'+name+'.json')
+    if '--install' in sys.argv and not backup.exists():
+        with backup.open('x') as f:json.dump(before,f)
+    desired=[dict(command=k,description=v) for k,v in common+(private if name=='Owner' else [])]
+    if '--restore' in sys.argv:
+        desired=json.loads(backup.read_text())
+    if before!=desired and set(sys.argv[1:]) & {'--install','--restore'}:
+        if desired:
+            assert api(token,'setMyCommands',scope=scope,commands=json.dumps(desired))
+        else:
+            assert api(token,'deleteMyCommands',scope=scope)
+    after=api(token,'getMyCommands',scope=scope)
+    print(name,len(before),'->',len(after),'verified',after==desired)
+    if after!=desired and len(sys.argv)>1:raise SystemExit('command menu mismatch')

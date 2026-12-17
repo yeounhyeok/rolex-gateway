@@ -14,10 +14,12 @@ type Stream interface {
 }
 type Open func() (Stream, error)
 type slot struct {
-	client Stream
-	busy   bool
-	timer  *time.Timer
-	last   time.Time
+	client  Stream
+	account string
+	retire  bool
+	busy    bool
+	timer   *time.Timer
+	last    time.Time
 }
 type Pool struct {
 	mu      sync.Mutex
@@ -41,7 +43,7 @@ func (p *Pool) drop(key string) {
 	s.client.Close()
 	p.signal()
 }
-func (p *Pool) acquire(ctx context.Context, key string, start Open) (*slot, error) {
+func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*slot, error) {
 	for {
 		p.mu.Lock()
 		if ctx.Err() != nil || p.closed {
@@ -49,6 +51,32 @@ func (p *Pool) acquire(ctx context.Context, key string, start Open) (*slot, erro
 			return nil, context.Canceled
 		}
 		s := p.items[key]
+		if account != "" && s == nil {
+			// A refresh and native session state are shared by all turns on this
+			// login. Retire its previous idle session, or wait for it to finish.
+			blocked := false
+			for other, item := range p.items {
+				if item.account != account {
+					continue
+				}
+				if item.busy {
+					blocked = true
+				} else {
+					p.drop(other)
+				}
+				break
+			}
+			if blocked {
+				wake := p.changed
+				p.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-wake:
+				}
+				continue
+			}
+		}
 		if s == nil && len(p.items) == p.max {
 			var oldest *slot
 			var k string
@@ -68,7 +96,7 @@ func (p *Pool) acquire(ctx context.Context, key string, start Open) (*slot, erro
 				p.mu.Unlock()
 				return nil, e
 			}
-			s = &slot{client: c}
+			s = &slot{client: c, account: account}
 			p.items[key] = s
 		}
 		if s != nil && !s.busy {
@@ -88,11 +116,11 @@ func (p *Pool) acquire(ctx context.Context, key string, start Open) (*slot, erro
 		}
 	}
 }
-func (p *Pool) Turn(ctx context.Context, key string, start Open, text string, delta func(string), check func() error) (claude.Result, error) {
+func (p *Pool) Turn(ctx context.Context, key, account string, start Open, text string, delta func(string), check func() error) (claude.Result, error) {
 	if key == "" {
 		return claude.Result{}, errors.New("missing binding")
 	}
-	s, e := p.acquire(ctx, key, start)
+	s, e := p.acquire(ctx, key, account, start)
 	if e != nil {
 		return claude.Result{}, e
 	}
@@ -109,6 +137,10 @@ func (p *Pool) Turn(ctx context.Context, key string, start Open, text string, de
 			e = context.Canceled
 		}
 		return claude.Result{}, e
+	}
+	if s.retire {
+		p.drop(key)
+		return r, nil
 	}
 	s.last = time.Now()
 	stamp := s.last
@@ -132,11 +164,12 @@ func (p *Pool) Discard(key string) {
 	}
 }
 
-// DiscardIdle closes every idle process so the next turn starts a new one (for example with another model).
+// Retire active processes after their current turn, so a model change also applies to busy conversations.
 func (p *Pool) DiscardIdle() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for k, s := range p.items {
+		s.retire = true
 		if !s.busy {
 			p.drop(k)
 		}

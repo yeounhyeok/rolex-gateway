@@ -1,0 +1,70 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"rolex/internal/backend/claude"
+	"testing"
+	"time"
+)
+
+type held struct {
+	start  chan struct{}
+	finish chan struct{}
+	closed chan struct{}
+}
+
+func (h held) Send(ctx context.Context, s string, d func(string)) (claude.Result, error) {
+	close(h.start)
+	select {
+	case <-ctx.Done():
+		return claude.Result{}, ctx.Err()
+	case <-h.finish:
+		return claude.Result{Text: "ok"}, nil
+	}
+}
+func (h held) Close() { close(h.closed) }
+func TestExclusiveAccountAndSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pool := New()
+	defer pool.Close()
+	h := held{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	done := make(chan error, 1)
+	check := func() error { return nil }
+	go func() {
+		_, e := pool.Turn(ctx, "thread1", "one", func() (Stream, error) { return h, nil }, "", nil, check)
+		done <- e
+	}()
+	select {
+	case <-h.start:
+	case <-ctx.Done():
+		t.Fatal("timeout")
+	}
+	wait, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop()
+	_, e := pool.Turn(wait, "thread2", "one", func() (Stream, error) { t.Error("same login opened twice"); return nil, claude.ErrAccount }, "", nil, check)
+	if !errors.Is(e, context.DeadlineExceeded) {
+		t.Fatal(e)
+	}
+	other := held{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	close(other.finish)
+	if _, e = pool.Turn(ctx, "thread2", "two", func() (Stream, error) { return other, nil }, "", nil, check); e != nil {
+		t.Fatal(e)
+	}
+	pool.DiscardIdle()
+	select {
+	case <-h.closed:
+		t.Fatal("active turn killed")
+	default:
+	}
+	close(h.finish)
+	if e = <-done; e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case <-h.closed:
+	default:
+		t.Fatal("old model kept")
+	}
+}

@@ -35,7 +35,6 @@ type relayConfig struct {
 	Owner, Group, BotID, Since, Research, Cutover int64
 	Token                                         string
 	Topics                                        []int64
-	Digest                                        string
 }
 
 func (c relayConfig) scopes() (telegram.Policy, telegram.Scope, map[telegram.Scope]string, error) {
@@ -80,13 +79,14 @@ func relay() error {
 	}
 	digest := sha256.Sum256(data)
 	c.Cutover = time.Now().Unix()
-	if b, e := os.ReadFile(filepath.Join(root, "cutover")); os.Args[1] == "preflight" {
-	} else if e == nil {
-		if _, e = fmt.Sscan(string(b), &c.Cutover); e != nil {
+	if os.Args[1] != "preflight" {
+		b, e := os.ReadFile(filepath.Join(root, "cutover"))
+		if e != nil {
 			return telegram.Denied
 		}
-	} else {
-		return telegram.Denied
+		if _, e = fmt.Sscan(string(b), &c.Cutover); e != nil || c.Cutover < c.Since {
+			return telegram.Denied
+		}
 	}
 	p, owner, topics, e := c.scopes()
 	if e != nil {
