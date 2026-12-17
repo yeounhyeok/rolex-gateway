@@ -87,7 +87,8 @@ type Input struct {
 	Command, Text                string
 	FileID, FileType             string
 	Reply                        string // set by the engine for commands it answers itself
-	Interrupt                    bool   // /now: cancel the running chat turn, keep its session
+	Interrupt                    bool   // interrupt a running chat, never a numbered job
+	Wait                         bool   // /queue explicitly waits for the current answer
 }
 
 func mention(m *Message, bot string) bool {
@@ -193,9 +194,17 @@ func (p Policy) Admit(u Update) (Input, error) {
 		case "/now", "/queue":
 			// Plain chat text. /queue waits its turn; /now cancels the running chat turn first.
 			if strings.TrimSpace(text[len(word):]) == "" {
-				return Input{}, Denied
+				switch {
+				case m.FileID != "":
+					text = word + " 첨부 자료를 확인해 주세요."
+				case key == "/now":
+					cmd = key // release the waiting chat without inventing another prompt
+				default:
+					return Input{}, Denied
+				}
 			}
 			in.Interrupt = key == "/now"
+			in.Wait = key == "/queue"
 			stripped = true
 		default:
 			return Input{}, Denied
@@ -220,7 +229,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 	} else if !dm && !r.Free && !botReply && !mention(m, p.Bot) {
 		return Input{}, Denied
 	}
-	if cmd == "" && !botReply && r.Admins[sender] {
+	if cmd == "" && !stripped && !botReply && r.Admins[sender] {
 		// Narrow, read-only shortcuts. Never infer permission to run a command.
 		question := strings.Join(strings.Fields(strings.TrimRight(text, "?？!. ")), "")
 		switch question {

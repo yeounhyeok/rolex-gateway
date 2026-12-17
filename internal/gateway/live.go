@@ -33,7 +33,13 @@ func (l *Live) NoteText() string { l.mu.Lock(); defer l.mu.Unlock(); return l.No
 
 // ClosedText returns the final notice of a merged, stopped or interrupted turn.
 func (l *Live) ClosedText() string { l.mu.Lock(); defer l.mu.Unlock(); return l.closed }
-func (l *Live) close(s string)     { l.mu.Lock(); l.closed = s; l.mu.Unlock() }
+func (l *Live) close(s string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed == "" {
+		l.closed = s
+	}
+}
 
 func (l *Live) add(s string) {
 	l.mu.Lock()
@@ -87,7 +93,7 @@ func (g *Engine) LiveDrop(seq int64) {
 	g.mu.Unlock()
 }
 
-const queuedNote = "⏳ 앞선 답변이 끝나면 이어서 처리합니다. (/now 로 끼어들기, /stop 으로 중단)"
+const queuedNote = "⏳ 앞선 답변이 끝나면 처리합니다. /now 를 보내면 이 질문으로 바로 넘어갑니다."
 
 // noteQueued is called with g.mu held right after a chat message was stored.
 func (g *Engine) noteQueued(in telegram.Input, a store.Action) {

@@ -184,7 +184,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		a.Job = a.Seq
 	case "":
 		if in.ReplyID != 0 {
-			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state='sent' UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/jobs','/model','/backend','/new','/stop','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
+			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state='sent' UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/jobs','/model','/backend','/new','/stop','/now','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
 			if errors.Is(e, sql.ErrNoRows) {
 				state = "rejected"
 				reply = "이 대화에서 확인할 수 없는 답장입니다."
@@ -203,24 +203,31 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 				}
 			}
 		}
-		if in.Interrupt && a.Job == 0 && state == "queued" {
-			// /now: the running chat turn is cancelled; its native session survives once it has opened.
-			r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE scope=? AND job=0 AND cmd='' AND state='running' AND seq<?`, key, a.Seq)
+		a.Queued = state == "queued"
+	case "/now":
+		// A menu tap applies to an already queued chat. Never submit an empty
+		// prompt or cancel an answer if its replacement has already started.
+		state = "done"
+		var waiting bool
+		e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM inbox WHERE scope=? AND job=0 AND cmd='' AND state='queued' AND seq<?)`, key, a.Seq).Scan(&waiting)
+		if e != nil {
+			return a, e
+		}
+		if !waiting {
+			reply = "대기 중인 질문이 없습니다. 바로 끼어들려면 /now 뒤에 질문을 적어 주세요. 중단만 하려면 /stop 을 사용하세요."
+		} else {
+			reply = "대기 중인 질문을 이어서 처리합니다."
+			a.Stop, e = interruptChat(tx, key, a.Seq)
 			if e != nil {
 				return a, e
 			}
-			n, _ := r.RowsAffected()
-			a.Stop = n > 0
 			if a.Stop {
-				if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0 AND opened=0`, key); e != nil {
-					return a, e
-				}
+				reply = "현재 답변을 중단하고 대기 중인 질문으로 넘어갑니다."
 			}
 		}
-		a.Queued = state == "queued"
 	case "/help", "/start":
 		state = "done"
-		reply = "ROLEX · /backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 목록 · /continue #번호 요청 · /now 끼어들기 · /queue 대기"
+		reply = "ROLEX · /backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
 		if e == nil && in.Command == "/status" && in.Reply != "" {
@@ -287,6 +294,12 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 	default:
 		return a, telegram.Denied
 	}
+	if in.Interrupt && a.Job == 0 && a.Queued {
+		a.Stop, e = interruptChat(tx, key, a.Seq)
+		if e != nil {
+			return a, e
+		}
+	}
 	if _, e = tx.Exec(`UPDATE inbox SET job=?,state=? WHERE seq=?`, a.Job, state, a.Seq); e != nil {
 		return a, e
 	}
@@ -297,6 +310,19 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 	}
 	return a, tx.Commit()
 }
+func interruptChat(tx *sql.Tx, key string, seq int64) (bool, error) {
+	r, err := tx.Exec(`UPDATE inbox SET state='redirected' WHERE scope=? AND job=0 AND cmd='' AND state='running' AND seq<?`, key, seq)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	_, err = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0 AND opened=0 AND NOT EXISTS(SELECT 1 FROM codex_threads c WHERE c.native=bindings.native)`, key)
+	return true, err
+}
+
 func (s *Store) Claim(policy telegram.Policy) (Turn, error) { return s.ClaimLane(policy, Any) }
 
 type Lane int

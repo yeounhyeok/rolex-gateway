@@ -101,6 +101,40 @@ func TestScopeRouteAndHandoff(t *testing.T) {
 		t.Fatal("history after /new")
 	}
 }
+func TestFollowupToolMode(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "state"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	g.routing = true
+	for n, step := range []struct {
+		q, engine   string
+		local, want bool
+	}{
+		{"ino 호스트 확인", "claude", true, true},
+		{"ㄱㄱ", "claude", false, true},
+		{"상태 확인해봐", "claude", false, true},
+		{"ssh 접속 확인", "claude", false, true},
+		{"다시 확인해줘", "claude", false, true},
+		{"계속", "codex", false, false},
+		{"웹 검색 해줘", "claude", true, false},
+		{"계속", "claude", false, false},
+		{"도메인", "codex", true, true},
+		{"해봐", "codex", false, true},
+		{"서버 최신 뉴스", "codex", false, false},
+		{"서버 설정", "codex", true, true},
+		{"서울 날씨", "codex", false, false},
+	} {
+		input(t, g, update(int64(n+1), step.q))
+		v, e := db.Claim(policy())
+		must(t, e)
+		v.Backend = step.engine
+		g.setWebMode(&v, v.Text, step.local)
+		if v.LocalOnly != step.want {
+			t.Fatalf("mode %d: %t", n, v.LocalOnly)
+		}
+		must(t, db.Finish(v, "ok", nil, true))
+	}
+}
 func TestReferenceBudgetAndDedup(t *testing.T) {
 	root := t.TempDir()
 	must(t, os.Mkdir(filepath.Join(root, "docs"), 0700))

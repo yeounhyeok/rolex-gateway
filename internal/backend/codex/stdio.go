@@ -198,7 +198,14 @@ func (s *Stream) open(ctx context.Context) error {
 		return backend.ErrAccount
 	}
 	method := "thread/start"
-	cfg := obj{"web_search": "disabled", "model_reasoning_effort": "low", "features": obj{"memories": false}}
+	// Limit history growth in ROLEX only. Keep the native thread and its
+	// compaction summary, including when the process resumes after idling.
+	cfg := obj{
+		"web_search": "disabled", "model_reasoning_effort": "low",
+		"features":                       obj{"memories": false},
+		"tool_output_token_limit":        2400,
+		"model_auto_compact_token_limit": 64000,
+	}
 	if !backend.LocalOnly(ctx) {
 		cfg["web_search"] = "live"
 	}

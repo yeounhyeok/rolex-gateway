@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"rolex/internal/backend/claude"
+	"rolex/internal/backend/codex"
 	"rolex/internal/session"
 	"rolex/internal/store"
 	"strings"
@@ -66,6 +67,55 @@ func TestMidTurnInput(t *testing.T) {
 	}
 }
 
+func TestOwnerMessagesInterruptAndResume(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	var seen []string
+	p := gate{new(sync.Once), make(chan struct{}), make(chan struct{}), &seen}
+	g := New(db, policy, func(store.Turn) (session.Stream, error) { return p, nil })
+	defer g.Close()
+	g.live = map[int64]*Live{}
+	g.yolo = true
+	g.model = "sonnet"
+	g.history = &privateHistory{}
+	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{}))
+	input(t, g, update(1, "first task"))
+	done := make(chan error, 1)
+	go func() { done <- g.Work(ctx) }()
+	select {
+	case <-p.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if a := input(t, g, update(2, "?")); a.Stop || a.Queued {
+		t.Fatal("status interrupted")
+	}
+	if a := input(t, g, update(3, "/queue extra")); a.Stop || !a.Queued {
+		t.Fatal("queue interrupted")
+	}
+	if a := input(t, g, update(4, "correction")); !a.Stop || !a.Queued {
+		t.Fatal("plain text did not interrupt")
+	}
+	must(t, <-done)
+	must(t, g.Work(ctx))
+	if len(seen) != 2 || !strings.Contains(seen[1], "first task") || !strings.HasSuffix(seen[1], "extra\n\ncorrection") || !strings.Contains(g.LiveFor(1).ClosedText(), "이어") {
+		t.Fatal("interrupted prompt not carried", seen)
+	}
+	if d := deliver(t, g, 301); d.Command != "/status" {
+		t.Fatal("stale answer")
+	}
+	if d := deliver(t, g, 302); d.Seq != 3 {
+		t.Fatal("wrong answer")
+	}
+	input(t, g, update(5, "next"))
+	must(t, g.Work(ctx))
+	if seen[2] != "next" {
+		t.Fatal("duplicate carry", seen[2])
+	}
+}
+
 func TestNowInterruptsRunningChat(t *testing.T) {
 	db := fresh(t, filepath.Join(t.TempDir(), "state"))
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -93,7 +143,58 @@ func TestNowInterruptsRunningChat(t *testing.T) {
 	if last != "그거 말고 이거" {
 		t.Fatalf("command word leaked into text: %q", last)
 	}
-	if _, e := g.Ingest(update(3, "/now")); e == nil {
-		t.Fatal("/now without text must be rejected")
+	deliver(t, g, 301)
+	if a := input(t, g, update(3, "/now")); a.Stop || a.Queued {
+		t.Fatal("nothing to interrupt")
+	}
+	if d := deliver(t, g, 302); d.Command != "/now" || !strings.Contains(d.Body, "/now") {
+		t.Fatal("missing hint")
+	}
+}
+
+func TestNowMenuReleasesWaitingChat(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	var seen []string
+	p := gate{new(sync.Once), make(chan struct{}), make(chan struct{}), &seen}
+	g := New(db, policy, func(store.Turn) (session.Stream, error) { return p, nil })
+	defer g.Close()
+	g.live = map[int64]*Live{}
+	input(t, g, update(1, "original"))
+	done := make(chan error, 1)
+	go func() { done <- g.Work(ctx) }()
+	select {
+	case <-p.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if a := input(t, g, update(2, "/now")); a.Stop || a.Queued {
+		t.Fatal("cancelled with no replacement")
+	}
+	b := input(t, g, update(3, "/queue next"))
+	must(t, db.TrackLive(b.Seq, 501))
+	other := update(4, "/now")
+	other.Message.Thread = 8
+	if a := input(t, g, other); a.Stop || a.Queued {
+		t.Fatal("crossed topics")
+	}
+	press := update(5, "/now@test_bot")
+	reply := *update(1, "").Message
+	reply.From.ID, reply.From.Bot, reply.ID = 11, true, 501
+	press.Message.Reply = &reply
+	if a := input(t, g, press); !a.Stop || a.Queued {
+		t.Fatal("didn't interrupt", a)
+	}
+	if !input(t, g, press).Duplicate {
+		t.Fatal("duplicate click")
+	}
+	must(t, <-done)
+	must(t, g.Work(ctx))
+	if strings.Join(seen, "|") != "original|next" || g.LiveFor(1).ClosedText() == "" || g.LiveFor(b.Seq).NoteText() != "" {
+		t.Fatal("dropped or duplicated prompt", seen)
+	}
+	if a := input(t, g, update(6, "/now")); a.Stop || a.Queued {
+		t.Fatal("replayed completed chat")
 	}
 }

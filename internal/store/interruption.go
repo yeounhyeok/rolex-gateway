@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"rolex/internal/telegram"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,7 +12,7 @@ import (
 // Status requests do not replace the last meaningful conversation turn.
 const lastRequest = `SELECT seq,state,body,cmd FROM inbox
  WHERE scope=? AND job=0 AND seq<? AND created>=unixepoch()-86400
- AND (cmd IN ('/new','/stop','/skill') OR (cmd='' AND trim(body) NOT IN ('?','??','???','？')))
+ AND (cmd IN ('/new','/stop','/skill') OR (cmd='' AND state!='merged' AND trim(body) NOT IN ('?','??','???','？')))
  ORDER BY seq DESC LIMIT 1`
 
 func statusQuestion(s, bot string) bool {
@@ -66,6 +67,9 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	if state == "redirected" && cmd == "" {
+		return s.redirectedContext(t)
+	}
 	if state != "unknown" || cmd != "" {
 		return "", nil
 	}
@@ -93,6 +97,44 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 	return b.String(), nil
 }
 
+// The old process may have stopped before recording even its first input.
+// Include the contiguous interrupted user messages, never intermediate
+// assistant output or a previous execution approval. Respect route changes.
+func (s *Store) redirectedContext(t Turn) (string, error) {
+	rows, err := s.db.Query(`SELECT state,body FROM inbox WHERE scope=? AND job=0 AND cmd IN ('','/new','/stop','/skill') AND seq<?
+		AND seq>coalesce((SELECT max(seq) FROM route_changes WHERE scope=? AND seq<?),0)
+		AND created>=unixepoch()-86400 ORDER BY seq DESC LIMIT 12`, t.Scope.Key(), t.Seq, t.Scope.Key(), t.Seq)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var parts []string
+	size, confirmed := 0, 0
+	for rows.Next() {
+		var state, body string
+		if err = rows.Scan(&state, &body); err != nil {
+			return "", err
+		}
+		if state != "redirected" && state != "merged" {
+			break
+		}
+		size += utf8.RuneCountInString(body)
+		if size > 6000 {
+			break
+		}
+		parts = append(parts, body)
+		if state == "redirected" {
+			confirmed = len(parts)
+		}
+	}
+	parts = parts[:confirmed]
+	if err = rows.Err(); err != nil || len(parts) == 0 {
+		return "", err
+	}
+	slices.Reverse(parts)
+	return "[작성 중 받은 추가 메시지 · 앞선 요청]\n" + strings.Join(parts, "\n") + "\n[최신 메시지를 우선하고 관련 작업을 이어가세요. 이미 실행한 변경은 상태부터 확인하고 중복 실행하지 마세요.]\n", nil
+}
+
 func statusCheck(in telegram.Input) bool {
-	return in.FileID == "" && !in.Interrupt && statusQuestion(in.Text, in.Scope.Bot)
+	return in.FileID == "" && !in.Wait && statusQuestion(in.Text, in.Scope.Bot)
 }

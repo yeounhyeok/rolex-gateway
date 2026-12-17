@@ -83,8 +83,8 @@ func (s *Store) PreviousQuestion(t Turn) string {
 		return ""
 	}
 	var q string
-	e := s.db.QueryRow(`SELECT CASE WHEN cmd='' AND state='done' AND length(body)<=1000 THEN body ELSE '' END
- FROM inbox WHERE scope=? AND seq<? AND job=0 AND cmd IN ('','/new','/stop') AND created>=unixepoch()-3600 ORDER BY seq DESC LIMIT 1`, t.Scope.Key(), t.Seq).Scan(&q)
+	e := s.db.QueryRow(`SELECT CASE WHEN cmd='' AND state IN ('done','redirected') AND length(body)<=1000 THEN body ELSE '' END
+ FROM inbox WHERE scope=? AND seq<? AND job=0 AND cmd IN ('','/new','/stop') AND state!='merged' AND created>=unixepoch()-3600 ORDER BY seq DESC LIMIT 1`, t.Scope.Key(), t.Seq).Scan(&q)
 	if e != nil {
 		return ""
 	}

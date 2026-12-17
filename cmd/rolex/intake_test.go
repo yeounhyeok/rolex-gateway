@@ -74,4 +74,14 @@ func TestDirectIngress(t *testing.T) {
 	if !seen[7] || !seen[8] {
 		t.Fatal("wrong scope")
 	}
+	send(5, 42, 7, "/queue waiting")
+	send(6, 42, 7, "@"+relayName+" /now")
+	select {
+	case n := <-started:
+		if n != 7 {
+			t.Fatal("wrong thread interrupted")
+		}
+	case <-ctx.Done():
+		t.Fatal("command failed to release waiting message")
+	}
 }

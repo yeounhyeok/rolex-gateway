@@ -34,6 +34,7 @@ func (c Config) env() []string {
 	}
 	env := []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(c.Home, ".claude"), "PATH=" + path, "LANG=C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
 	if c.ownerHome != "" {
+		env = append(env, "BASH_MAX_OUTPUT_LENGTH=8000")
 		runtime := "/run/user/" + strconv.Itoa(os.Geteuid())
 		if os.Getenv("XDG_RUNTIME_DIR") == runtime {
 			env = append(env, "XDG_RUNTIME_DIR="+runtime)

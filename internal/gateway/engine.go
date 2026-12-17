@@ -92,6 +92,9 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if g.admit != nil && !g.admit(in.Scope) {
 		return store.Action{}, telegram.Denied
 	}
+	if g.yolo && in.Command == "" && !in.Wait && p.Allows(in.Scope, true) {
+		in.Interrupt = true
+	}
 	// A direct reply to the shared bot can predate ROLEX or belong to Hermes.
 	// Keep the addressed request, never inherit a foreign job or quoted text.
 	if g.yolo && in.Scope.Access == "research-owner" && in.Command == "" && in.ReplyID > 0 {
@@ -143,6 +146,9 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	a, e := g.db.Accept(in)
 	if e == nil && a.Stop {
 		if old, ok := g.active[lane{in.Scope, a.Job}]; ok && old.seq < a.Seq {
+			if in.Interrupt && g.live[old.seq] != nil {
+				g.live[old.seq].close("↪ 새 메시지를 반영해 이어갑니다.")
+			}
 			old.cancel()
 		}
 	}

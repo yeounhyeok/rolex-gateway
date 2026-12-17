@@ -39,11 +39,11 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 		m.Text = m.Caption
 		m.Entities = m.CaptionEntities
 	}
-	if !m.From.Bot && m.Chat.ID < 0 && m.AddressedTo(relayName, i.c.BotID) {
+	if m.Chat.ID < 0 {
 		text := strings.TrimSpace(m.Text)
 		if words := strings.Fields(text); len(words) > 1 && strings.EqualFold(words[0], "@"+relayName) {
 			cmd, _, _ := strings.Cut(words[1], "@")
-			if cmd == "/model" || cmd == "/backend" || cmd == "/status" {
+			if cmd == "/model" || cmd == "/backend" || cmd == "/status" || cmd == "/now" || cmd == "/queue" {
 				m.Text = strings.TrimSpace(text[len(words[0]):])
 			}
 		}
@@ -97,7 +97,6 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 			return i.db.Notice(scope, "사진과 PDF는 5MiB, 텍스트 파일은 128KiB까지 처리할 수 있습니다.")
 		}
 		m.FileID = file.ID
-		m.Text = m.Caption
 		if strings.TrimSpace(m.Text) == "" {
 			m.Text = "첨부 자료를 확인해 주세요."
 		}
