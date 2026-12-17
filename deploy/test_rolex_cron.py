@@ -72,6 +72,21 @@ class CronTest(unittest.TestCase):
             self.assertEqual(saved['monitor_state'],self.job['monitor_state'])
             self.assertEqual(saved['last_status'],'delivery_error')
 
+    def test_disconnect_preserves_managed_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'env'
+            runtime = Path(d)/'live'
+            path.symlink_to(runtime)
+            runtime.write_text('KEEP=ok\n')
+            strip_discord(path)
+            self.assertTrue(path.is_symlink())
+            data = 'KEEP=ok\nDISCORD_HOME_CHANNEL=x\n'
+            runtime.write_text(data)
+            with self.assertRaises(RuntimeError):
+                strip_discord(path)
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(runtime.read_text(), data)
+
     def test_disconnect(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'env'
