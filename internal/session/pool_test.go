@@ -92,3 +92,47 @@ func TestWarmProcessNeverCarriesWebToolsIntoLocalTurn(t *testing.T) {
 		t.Fatal(starts)
 	}
 }
+
+func TestDirectParallelSessions(t *testing.T) {
+	p := NewDirect()
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 7)
+	release := make(chan struct{})
+	check := func() error { return nil }
+	for i, account := range []string{"one", "one", "two", "two", "codex:a", "codex:b", "codex:c"} {
+		h := held{make(chan struct{}), release, make(chan struct{})}
+		key := string(rune('a'+i)) + ":model"
+		go func() {
+			_, err := p.Turn(ctx, key, account, func() (Stream, error) { return h, nil }, "", nil, check)
+			done <- err
+		}()
+		select {
+		case <-h.start:
+		case <-ctx.Done():
+			t.Fatal("blocked", key)
+		}
+		if i <= 1 {
+			sub, end := context.WithTimeout(ctx, 30*time.Millisecond)
+			other := "a:another"
+			if i == 1 {
+				other = "extra:model"
+			}
+			_, err := p.Turn(sub, other, "one", func() (Stream, error) {
+				t.Error("overlapping session or account overflow")
+				return nil, claude.ErrAccount
+			}, "", nil, check)
+			end()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+		}
+	}
+	close(release)
+	for range 7 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -100,7 +100,13 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 				lease.Close()
 			}
 		}()
-		if syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		// Independent direct sessions share a login lease. Cron and
+		// restricted clients still take an exclusive lease.
+		lock := syscall.LOCK_EX
+		if yolo {
+			lock = syscall.LOCK_SH
+		}
+		if syscall.Flock(int(lease.Fd()), lock|syscall.LOCK_NB) != nil {
 			return nil, ErrAccount
 		}
 	}

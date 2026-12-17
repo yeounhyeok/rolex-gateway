@@ -127,13 +127,24 @@ func liveStep(ctx context.Context, g *gateway.Engine, wire liveWire, db *store.S
 		if l.Scope.Kind == "topic" {
 			gap = 3 * time.Second
 		}
+		progress := func() string {
+			body := first(l.NoteText(), renderLive(tools, text))
+			if elapsed := l.Elapsed(now); elapsed >= 15*time.Second {
+				label := "작업 중"
+				if l.NoteText() != "" {
+					label = "대기 중"
+				}
+				body += fmt.Sprintf("\n\n⏱ %s · %s", label, elapsed.Truncate(time.Second))
+			}
+			return body
+		}
 		switch {
 		case l.Msg == 0 && !done.IsZero():
 			if now.Sub(done) > 2*time.Minute {
 				g.LiveDrop(l.Seq)
 			}
 		case l.Msg == 0:
-			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Body: first(l.NoteText(), renderLive(tools, text)), ProgressID: 1})
+			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Body: progress(), ProgressID: 1})
 			if err != nil || id <= 0 {
 				fmt.Fprintln(os.Stderr, "relay live placeholder failed:", err)
 				g.LiveDrop(l.Seq)
@@ -148,9 +159,9 @@ func liveStep(ctx context.Context, g *gateway.Engine, wire liveWire, db *store.S
 				_ = wire.Edit(ctx, l.Scope, l.Msg, "⚠️ 응답이 전달되지 않았습니다. 다시 요청해 주세요.")
 				g.LiveDrop(l.Seq)
 			}
-		case version != l.Shown && now.Sub(l.Edited) >= gap:
+		case version != l.Shown && now.Sub(l.Edited) >= gap || now.Sub(l.Edited) >= 15*time.Second:
 			l.Edited = now
-			if err := wire.Edit(ctx, l.Scope, l.Msg, renderLive(tools, text)); err == nil {
+			if err := wire.Edit(ctx, l.Scope, l.Msg, progress()); err == nil {
 				l.Shown = version
 			} else {
 				fmt.Fprintln(os.Stderr, "relay live edit failed:", err)

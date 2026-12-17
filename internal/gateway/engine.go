@@ -29,6 +29,8 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
+	Typing     func(context.Context, telegram.Scope) error
+	pulses     map[[2]int64]time.Time
 	PeerActive func(context.Context, telegram.Scope) bool
 	routing    bool
 	codex      codex.Config
@@ -163,7 +165,7 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	return a, e
 }
 
-// Work processes one ready item. Run up to two workers. sql.ErrNoRows means idle.
+// Work processes one ready item. sql.ErrNoRows means idle.
 func (g *Engine) Work(parent context.Context) error { return g.WorkLane(parent, store.Any) }
 func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	g.mu.Lock()
@@ -215,6 +217,12 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	if !g.AudienceOK(ctx, t.Scope) {
 		return g.db.ForumUnavailable(t)
+	}
+	if g.Typing != nil {
+		go g.keepTyping(ctx, t.Scope, 3200*time.Millisecond)
+	}
+	for _, m := range t.Merged {
+		g.closeLive(m, "↪ 다음 답변에 함께 반영했습니다.")
 	}
 	original := t.Text
 	if g.prepare != nil {
@@ -275,9 +283,6 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	var delta func(string)
 	if t.Job == 0 && t.Command == "" {
-		for _, m := range t.Merged {
-			g.closeLive(m, "↪ 다음 답변에 함께 반영했습니다.")
-		}
 		if lv := g.startLive(t.Seq, t.Source, t.Scope); lv != nil {
 			delta = lv.add
 			defer func() {
@@ -300,7 +305,12 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			emit(piece)
 		}
 	}
-	result, err := g.pool.Turn(ctx, t.PoolKey(), t.Slot, func() (session.Stream, error) {
+	account := t.Slot
+	// Each Codex app-server has its own stdio and pinned thread.
+	if t.Backend == "codex" {
+		account = "codex:" + t.Native
+	}
+	result, err := g.pool.Turn(ctx, t.PoolKey(), account, func() (session.Stream, error) {
 		if !g.policy().Allows(t.Scope, priv) {
 			return nil, telegram.Denied
 		}

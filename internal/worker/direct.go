@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// Two independent chat consumers, plus a job consumer. SQLite serializes
-// turns of the same conversation. No externally accessible injection socket.
+// Four general chat workers, a reserved research worker and two job workers.
+// The store serializes each sender/topic/job, including across lanes.
 func Direct(ctx context.Context, g *gateway.Engine) (func(), func()) {
 	var wg sync.WaitGroup
 	var pulses []chan struct{}
-	for _, lane := range []store.Lane{store.Chat, store.Chat, store.Jobs} {
+	for _, lane := range []store.Lane{store.Chat, store.Chat, store.Chat, store.Chat, store.Research, store.Jobs, store.Jobs} {
 		wake := make(chan struct{}, 1)
 		pulses = append(pulses, wake)
 		wg.Add(1)

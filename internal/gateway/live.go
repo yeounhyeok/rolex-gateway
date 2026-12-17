@@ -29,6 +29,11 @@ type Live struct {
 }
 
 // Note returns the queued notice, or "" once the turn started.
+func (l *Live) Elapsed(now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return now.Sub(l.Started)
+}
 func (l *Live) NoteText() string { l.mu.Lock(); defer l.mu.Unlock(); return l.Note }
 
 // ClosedText returns the final notice of a merged, stopped or interrupted turn.
@@ -100,9 +105,11 @@ func (g *Engine) noteQueued(in telegram.Input, a store.Action) {
 	if g.live == nil || a.Duplicate || !a.Queued || a.Stop || in.Command != "" || a.Job != 0 {
 		return
 	}
+	note := "⏳ 요청을 접수했습니다. 실행 순서를 기다리고 있습니다."
 	if _, busy := g.active[lane{in.Scope, 0}]; busy {
-		g.live[a.Seq] = &Live{Seq: a.Seq, Source: in.MessageID, Scope: in.Scope, Started: time.Now(), Note: queuedNote}
+		note = queuedNote
 	}
+	g.live[a.Seq] = &Live{Seq: a.Seq, Source: in.MessageID, Scope: in.Scope, Started: time.Now(), Note: note}
 }
 
 // closeQueued retires queued notices of a scope after /stop (g.mu held).

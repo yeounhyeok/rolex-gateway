@@ -240,6 +240,7 @@ func relay() error {
 	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d\n", g.Model(), len(cfg.Models))
 	go library.Warm()
 	g.Download = wire.Download
+	g.Typing = wire.Typing
 	wake, wait := worker.Direct(ctx, g)
 	pollDone := make(chan struct{})
 	go func() { defer close(pollDone); runPolling(ctx, wire, root, intake{c, db, g, wake}) }()

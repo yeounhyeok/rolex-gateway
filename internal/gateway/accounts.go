@@ -68,6 +68,9 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 		self = g
 		g.model = model
 		g.yolo = yolo
+		if yolo {
+			g.pool = session.NewDirect()
+		}
 		g.live = map[int64]*Live{}
 	}
 	return g, e

@@ -225,3 +225,21 @@ func (c *Client) SendWithKeys(ctx context.Context, d store.Delivery, keys telegr
 	}
 	return sent.ID, nil
 }
+
+// Typing is ephemeral, never an outbox entry or a retried message.
+func (c *Client) Typing(ctx context.Context, s telegram.Scope) error {
+	valid := s.Kind == "topic" && s.Chat < 0 && s.Thread > 0 || s.Kind == "dm" && s.Chat > 0 && s.Thread == 0
+	if !valid || c.botID <= 0 {
+		return telegram.Denied
+	}
+	body := s.Destination()
+	body["action"] = "typing"
+	var ok bool
+	if err := c.postAttempt(ctx, "sendChatAction", body, &ok, false); err != nil {
+		return err
+	}
+	if !ok {
+		return errResponse
+	}
+	return nil
+}

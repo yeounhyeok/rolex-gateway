@@ -118,3 +118,24 @@ func TestNoFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestTypingDestination(t *testing.T) {
+	for _, s := range []telegram.Scope{{Kind: "topic", Chat: -20, Thread: 470}, {Kind: "topic", Chat: -20, Thread: 1}, {Kind: "dm", Chat: 42}} {
+		var calls atomic.Int32
+		c := local(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			var got map[string]any
+			want := map[string]any{"chat_id": float64(s.Chat), "action": "typing"}
+			if s.Thread > 1 {
+				want["message_thread_id"] = float64(s.Thread)
+			}
+			if !strings.HasSuffix(r.URL.Path, "/sendChatAction") || json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, want) {
+				t.Error("wrong action", got)
+			}
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
+		})
+		if c.Typing(bounded(t), s) != nil || c.Typing(bounded(t), telegram.Scope{Kind: "topic", Chat: -20}) == nil || calls.Load() != 1 {
+			t.Fatal("bad action or invalid scope sent")
+		}
+	}
+}

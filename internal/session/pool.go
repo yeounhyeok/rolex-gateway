@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"rolex/internal/backend"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,17 +21,29 @@ type slot struct {
 	last      time.Time
 }
 type Pool struct {
-	mu      sync.Mutex
-	items   map[string]*slot
-	max     int
-	idle    time.Duration
-	closed  bool
-	changed chan struct{}
+	mu         sync.Mutex
+	items      map[string]*slot
+	max        int
+	perAccount int
+	idle       time.Duration
+	closed     bool
+	changed    chan struct{}
 }
 
 func New() *Pool {
-	return &Pool{items: make(map[string]*slot), max: 2, idle: 10 * time.Minute, changed: make(chan struct{})}
+	return &Pool{items: make(map[string]*slot), max: 2, perAccount: 1, idle: 10 * time.Minute, changed: make(chan struct{})}
 }
+
+// Only the direct gateway uses shared Claude leases. Keep test and
+// restricted profiles exclusive. A new model for the same native ID must
+// never race an interrupted client still shutting down.
+func NewDirect() *Pool {
+	p := New()
+	p.max = 7
+	p.perAccount = 2
+	return p
+}
+
 func (p *Pool) signal() { close(p.changed); p.changed = make(chan struct{}) }
 func (p *Pool) drop(key string) {
 	s := p.items[key]
@@ -54,21 +67,22 @@ func (p *Pool) acquire(ctx context.Context, key, account string, start Open) (*s
 			s = nil
 		}
 		if account != "" && s == nil {
-			// A refresh and native session state are shared by all turns on this
-			// login. Retire its previous idle session, or wait for it to finish.
-			blocked := false
+			busy := 0
+			sameNative := false
+			native, _, _ := strings.Cut(key, ":")
 			for other, item := range p.items {
 				if item.account != account {
 					continue
 				}
 				if item.busy {
-					blocked = true
+					busy++
+					previous, _, _ := strings.Cut(other, ":")
+					sameNative = sameNative || previous == native
 				} else {
 					p.drop(other)
 				}
-				break
 			}
-			if blocked {
+			if sameNative || busy >= p.perAccount {
 				wake := p.changed
 				p.mu.Unlock()
 				select {
