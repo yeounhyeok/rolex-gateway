@@ -28,6 +28,33 @@ def install(file,path,mode=0o600):
         f.flush()
         os.fsync(f.fileno())
     tmp.replace(path)
+def workers_idle():
+    """Detached subprocesses can outlive a timed-out or completed inbox entry."""
+    group=subprocess.check_output(['systemctl','--user','show','--property=ControlGroup','--value',r],text=True).strip()
+    if not group:
+        return
+    if not group.startswith('/') or not group.endswith('/'+r):
+        raise SystemExit('unexpected service control group')
+    folder=Path('/sys/fs/cgroup'+group)
+    for procs in [folder/'cgroup.procs', *folder.glob('**/*/cgroup.procs')]:
+        for pid in procs.read_text().split():
+            proc=Path('/proc')/pid
+            try:
+                path=(proc/'exe').readlink()
+                exe=path.name
+                argv=(proc/'cmdline').read_bytes().split(b'\x00')
+            except FileNotFoundError:
+                continue
+            if exe=='direct' and argv[1:2]==[b'direct']:
+                continue
+            if exe=='codex' and argv[1:4]==[b'app-server',b'--listen',b'stdio://']:
+                continue
+            if exe=='codex-code-mode-host' and b'--listen' in argv:
+                continue
+            if path==(home/'.local/bin/claude').resolve() and (b'--max-turns' in argv or b'auth' in argv):
+                continue
+            raise SystemExit(f'active child process in ROLEX service (pid {pid}), deferring restart')
+
 def db_idle(backup=None):
     db=sqlite3.connect((root/'rolex.db').as_uri()+'?mode=ro',uri=True)
     try:
@@ -47,6 +74,8 @@ def ready(timeout=95):
         time.sleep(2)
     return False
 def rollback():
+    db_idle()
+    workers_idle()
     db_idle()
     ctl('stop',r)
     ctl('stop',h)
@@ -71,6 +100,8 @@ def apply(digest):
     db_idle(saved/'rolex.db')
     for file in (units/r,root/'keepalive.sh',root/'direct',root/'health.py'):
         if file.is_file():shutil.copy2(file,saved/file.name)
+    db_idle()
+    workers_idle()
     db_idle()
     ctl('stop',r)
     print('old consumer stopped',flush=True)

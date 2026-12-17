@@ -85,7 +85,7 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 			permitted = forumTools
 		}
 		if yolo {
-			limit = "150"
+			limit = "1500"
 			permitted = ownerToolsList
 		}
 		permitted = selectTools(permitted, c.LocalOnly)

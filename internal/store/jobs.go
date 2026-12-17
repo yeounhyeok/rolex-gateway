@@ -20,12 +20,12 @@ func jobStatus(tx *sql.Tx, key, arg string) (string, error) {
 			return "", telegram.Denied
 		}
 	}
-	rows, e := tx.Query(`WITH turns AS (SELECT job,seq,state,created,row_number() OVER(PARTITION BY job ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,seq DESC) AS n FROM inbox WHERE scope=? AND job>0 AND cmd IN ('/job','','/continue') AND (?=0 OR job=?)) SELECT job,state,max(0,unixepoch()-created) FROM turns WHERE n=1 ORDER BY (state IN ('running','queued')) DESC,seq DESC LIMIT 6`, key, id, id)
+	rows, e := tx.Query(`WITH turns AS (SELECT job,seq,state,created,row_number() OVER(PARTITION BY job ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,seq DESC) AS n FROM inbox WHERE scope=? AND job>0 AND cmd IN ('/job','','/continue') AND (?=0 OR job=?)) SELECT job,state,max(0,unixepoch()-created) FROM turns WHERE n=1 ORDER BY (state IN ('running','queued','background')) DESC,seq DESC LIMIT 6`, key, id, id)
 	if e != nil {
 		return "", e
 	}
 	defer rows.Close()
-	labels := map[string]string{"running": "진행 중", "queued": "대기 중", "unknown": "결과 미확인 · 자동 재실행 안 함", "blocked": "권한 확인 필요", "cancelled": "중단됨", "rejected": "실행 보류", "refused": "모델 인증 또는 한도 확인 필요", "done": "완료"}
+	labels := map[string]string{"background": "백그라운드 실행 중 · 종료 후 자동 후속 처리", "running": "진행 중", "queued": "대기 중", "unknown": "결과 미확인 · 자동 재실행 안 함", "blocked": "권한 확인 필요", "cancelled": "중단됨", "rejected": "실행 보류", "refused": "모델 인증 또는 한도 확인 필요", "done": "완료"}
 	var lines []string
 	for rows.Next() {
 		var job, age int64
@@ -38,7 +38,7 @@ func jobStatus(tx *sql.Tx, key, arg string) (string, error) {
 			label = "상태 미확인"
 		}
 		line := fmt.Sprintf("#%d · %s", job, label)
-		if state == "running" || state == "queued" {
+		if state == "running" || state == "queued" || state == "background" {
 			line += fmt.Sprintf(" · 접수 후 %d초", age)
 		}
 		lines = append(lines, line)

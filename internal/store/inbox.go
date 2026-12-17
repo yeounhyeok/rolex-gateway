@@ -73,7 +73,7 @@ func Open(dir string) (*Store, error) {
 		f.Close()
 		return nil, errors.New("invalid state file")
 	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)&_pragma=synchronous(FULL)"}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)&_pragma=synchronous(FULL)&_txlock=immediate"}
 	db, e := sql.Open("sqlite", u.String())
 	if e != nil {
 		f.Close()
@@ -232,7 +232,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		}
 	case "/help", "/start":
 		state = "done"
-		reply = "ROLEX · /backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
+		reply = "ROLEX · /backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
 		if e == nil && in.Command == "/status" && in.Reply != "" {
@@ -282,7 +282,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 				return a, telegram.Denied
 			}
 		}
-		r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE scope=? AND job=? AND seq<? AND state IN ('queued','running')`, key, a.Job, a.Seq)
+		r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE scope=? AND job=? AND seq<? AND state IN ('queued','running','background')`, key, a.Job, a.Seq)
 		if e != nil {
 			return a, e
 		}
@@ -386,7 +386,11 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 	}
 	anchor := t.Seq
 	if t.Job > 0 {
-		anchor = t.Job
+		// A background follow-up inherits the initiating turn's route, even
+		// when the user changes providers while the command is running.
+		if e = tx.QueryRow("SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?)", t.Job, t.Job).Scan(&anchor); e != nil {
+			return t, e
+		}
 	}
 	if e = tx.QueryRow("SELECT backend,model FROM route_changes WHERE scope=? AND seq<=? ORDER BY seq DESC LIMIT 1", k, anchor).Scan(&t.Backend, &t.Model); e != nil && e != sql.ErrNoRows {
 		return t, e

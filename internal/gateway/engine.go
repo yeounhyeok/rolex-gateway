@@ -186,9 +186,9 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	claimed := time.Now()
 	k := lane{t.Scope, t.Job}
-	limit := 10 * time.Minute
+	limit := 6 * time.Hour
 	if t.Job > 0 {
-		limit = 6 * time.Hour
+		limit = 72 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(parent, limit)
 	g.active[k] = run{t.Seq, cancel}
@@ -309,6 +309,9 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			}
 			emit(piece)
 		}
+	}
+	if g.routing && g.yolo {
+		t.Text = fmt.Sprintf("[ROLEX 요청 %d]\n%s", t.Seq, t.Text)
 	}
 	account := t.Slot
 	// Each Codex app-server has its own stdio and pinned thread.

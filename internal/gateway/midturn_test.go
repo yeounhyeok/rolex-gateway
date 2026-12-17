@@ -111,7 +111,7 @@ func TestOwnerMessagesInterruptAndResume(t *testing.T) {
 	}
 	input(t, g, update(5, "next"))
 	must(t, g.Work(ctx))
-	if seen[2] != "next" {
+	if seen[2] != "[ROLEX 요청 5]\nnext" {
 		t.Fatal("duplicate carry", seen[2])
 	}
 }

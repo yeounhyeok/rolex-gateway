@@ -59,3 +59,9 @@ CREATE INDEX IF NOT EXISTS plan_recent ON plan_samples(backend,model,resumed,kin
 CREATE TABLE IF NOT EXISTS alternate_account(
  native TEXT PRIMARY KEY REFERENCES bindings(native) ON DELETE CASCADE,
  slot TEXT NOT NULL, identity_hash TEXT NOT NULL);
+-- A separate systemd user unit runs the command. The inbox row becomes a
+-- normal job only once a result is known. Never replay a command on recovery.
+CREATE TABLE IF NOT EXISTS background(
+ seq INTEGER PRIMARY KEY REFERENCES inbox(seq),parent INTEGER NOT NULL REFERENCES inbox(seq),
+ anchor INTEGER NOT NULL, token TEXT UNIQUE NOT NULL, started INTEGER, result INTEGER, closed INTEGER);
+CREATE INDEX IF NOT EXISTS background_open ON background(seq) WHERE closed IS NULL;
