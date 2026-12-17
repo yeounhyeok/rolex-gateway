@@ -1,0 +1,16 @@
+[Unit]
+Description=ROLEX direct Telegram gateway
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+WorkingDirectory=%h/.rolex
+ExecStart=%h/.rolex/direct direct
+Restart=always
+RestartSec=6
+UMask=0077
+LimitCORE=0
+KillMode=mixed
+TimeoutStopSec=50
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"rolex/internal/gateway"
+	"rolex/internal/store"
+	"rolex/internal/telegram"
+	"rolex/internal/tgwire"
+	"strings"
+	"time"
+)
+
+type intake struct {
+	c      relayConfig
+	db     *store.Store
+	engine *gateway.Engine
+	wake   func()
+}
+
+func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
+	if u.ChatID() == i.c.Research && i.c.Research < 0 {
+		return i.db.Research(*u.ID, raw)
+	}
+	m := u.Message
+	if m == nil || m.From.ID != i.c.Owner || m.From.Bot || m.SenderChat != nil || m.Business != "" || m.Date < i.c.Since || m.Date > time.Now().Unix()+60 {
+		return nil
+	}
+	p, _, topics, err := i.c.scopes()
+	if err != nil {
+		return err
+	}
+	probe := *m
+	probe.Text = "scope"
+	probe.Reply = nil
+	scope, err := p.Admit(telegram.Update{ID: *u.ID, Message: &probe})
+	if err != nil || (scope.Scope.Kind != "dm" && !allowedForum(scope.Scope, topics)) {
+		return nil
+	}
+	if seen, err := i.db.Seen(p.Bot, *u.ID); err != nil || seen {
+		return err
+	}
+	var file *telegram.File
+	if n := len(m.Photo); n > 0 {
+		file = &m.Photo[n-1]
+		m.FileType = "image"
+	} else if d := m.Document; d != nil {
+		file = d
+		switch {
+		case strings.HasPrefix(d.MIME, "image/"):
+			m.FileType = "image"
+		case d.MIME == "application/pdf":
+			m.FileType = "pdf"
+		case strings.HasPrefix(d.MIME, "text/") || d.MIME == "application/json":
+			m.FileType = "text"
+		}
+	}
+	if file != nil {
+		if file.ID == "" || file.Size > 5<<20 || m.FileType == "" || m.FileType == "text" && file.Size > 128<<10 {
+			return i.db.Notice(scope, "사진과 PDF는 5MiB, 텍스트 파일은 128KiB까지 처리할 수 있습니다.")
+		}
+		m.FileID = file.ID
+		m.Text = "첨부 자료를 확인해 주세요.\n" + m.Caption
+	} else if strings.TrimSpace(m.Text) == "" {
+		if m.Voice != nil || m.Video != nil || m.Sticker != nil || m.Audio != nil || m.Animation != nil {
+			return i.db.Notice(scope, "현재 사진, PDF, 텍스트를 지원합니다. 음성이나 동영상은 텍스트나 캡처로 보내 주세요.")
+		}
+		return nil
+	}
+	update := telegram.Update{ID: *u.ID, Message: m}
+	in, err := p.Admit(update)
+	if err != nil {
+		return i.db.Notice(scope, "처리할 수 없는 명령 또는 답장입니다. /help 로 사용법을 확인해 주세요.")
+	}
+	if in.Command == "" && in.ReplyID > 0 {
+		known, e := i.db.KnownReply(in)
+		if e != nil {
+			return e
+		}
+		// A message from before the cutover cannot resume a task.
+		if !known && m.Reply.Date > 0 && m.Reply.Date < i.c.Cutover {
+			m.Reply = nil
+		}
+	}
+	a, err := i.engine.Ingest(update)
+	if err == telegram.Denied {
+		return i.db.Notice(scope, "이 대화에서 사용할 수 없는 명령입니다. /help 를 확인해 주세요.")
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "seq=%d accepted job=%d duplicate=%t\n", a.Seq, a.Job, a.Duplicate)
+	i.wake()
+	return nil
+}
+func runPolling(ctx context.Context, wire *tgwire.Client, root string, i intake) {
+	delay := time.Second
+	first := true
+	for ctx.Err() == nil {
+		e := wire.PollDirect(ctx, i.accept)
+		if ctx.Err() != nil {
+			return
+		}
+		if e != nil {
+			fmt.Fprintln(os.Stderr, "poll failed:", redactErr(e))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = min(delay*2, 30*time.Second)
+			continue
+		}
+		if first {
+			fmt.Fprintln(os.Stderr, "ROLEX direct getUpdates confirmed")
+			first = false
+		}
+		delay = time.Second
+		if err := os.WriteFile(root+"/poll.ok", []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, "health file write failed")
+		}
+	}
+}

@@ -27,15 +27,15 @@ import (
 const relayName = "hermes_rolex_bot"
 
 // Owner-only agent guidance: kept short because it is injected on every new native session.
-const agentGuide = "\n지금은 Bash·파일·웹 도구가 실제로 켜져 있습니다. 서버·파일·웹 확인 요청은 '헤르메스' 접두어 안내 없이 직접 도구로 실행하세요. 이전 대화의 '셸 없음' 발언은 낡은 정보라 무시하세요. 실행·확인한 것만 사실로 말하고 추측은 추측이라 쓰세요. 홈=/home/ubuntu(호스트 arm). 원격은 `timeout 15 ssh -o ConnectTimeout=3`, 10초 넘는 작업은 백그라운드. 비밀값(.env·토큰·키)은 출력·기록 금지. 옵시디언 볼트(~/docker_volumes/syncthing_arm/data/Obsidian)는 읽기만, 운혁 님 사실은 볼트 먼저 조회. 홈랩 변경은 ~/work/Yeoun-Homelab-IaC 수정→커밋→Ansible. hermes-gateway 재시작·서비스 중단·삭제 같은 파괴적 작업은 먼저 확인. 답변은 간결하게 3500자 이내."
+const agentGuide = "\nROLEX가 Telegram을 직접 수신합니다. 웹 검색과 전용 작업 폴더의 파일 도구만 사용합니다. 서버 셸·개인 홈 접근은 허용되지 않습니다. 실행·확인한 것만 사실로 말하고 추측은 추측이라 쓰세요. 비밀값을 출력하거나 기록하지 마세요. 3500자 이내로 답하세요."
 
 const liveModel = "sonnet"
 
 type relayConfig struct {
-	Owner, Group, BotID, Since int64
-	Token                      string
-	Topics                     []int64
-	Digest                     string
+	Owner, Group, BotID, Since, Research, Cutover int64
+	Token                                         string
+	Topics                                        []int64
+	Digest                                        string
 }
 
 func (c relayConfig) scopes() (telegram.Policy, telegram.Scope, map[telegram.Scope]string, error) {
@@ -57,10 +57,7 @@ func (c relayConfig) scopes() (telegram.Policy, telegram.Scope, map[telegram.Sco
 		if n < 1 || topics[s] != "" || !p.Allows(s, true) {
 			return p, o, nil, telegram.Denied
 		}
-		topics[s] = "롤렉스(ROLEX)입니다. 운혁 님께 한국어 존댓말로 간결하게 답하세요. 텔레그램 그룹입니다. 개인 기억·파일·비밀을 공개하지 마세요. Bash·파일·웹 도구를 직접 쓸 수 있고 /job, /jobs, /continue를 지원합니다. 실제로 실행·확인한 것만 말하고 추측은 추측이라 쓰세요. 3500자 이내로 답하세요."
-		if n == 7 {
-			topics[s] += " 이 토픽은 ROLEX 하네스 전환 작업입니다. Hermes가 단독 수신과 예약을 유지하고 소유자 텍스트를 Go 워커가 처리합니다. 기존 두 로그인은 분리되며, 옵시디언은 변경하지 않습니다."
-		}
+		topics[s] = "롤렉스(ROLEX)입니다. 운혁 님께 한국어 존댓말로 간결하게 답하세요. 이 텔레그램 포럼은 ROLEX가 직접 수신합니다. 웹 검색과 첨부 분석만 가능합니다. 서버 셸·파일·개인 기억에 접근하지 마세요. /job, /jobs, /continue를 지원합니다. 실제로 실행·확인한 것만 말하고 추측은 추측이라 쓰세요. 3500자 이내로 답하세요."
 	}
 	return p, o, topics, nil
 }
@@ -76,10 +73,21 @@ func relay() error {
 		return telegram.Denied
 	}
 	var c relayConfig
-	if json.NewDecoder(os.Stdin).Decode(&c) != nil {
+	configPath := filepath.Join(root, "telegram.json")
+	data, e := privateTestFile(configPath)
+	if e != nil || json.Unmarshal(data, &c) != nil || c.Research >= 0 || c.Research == c.Group {
 		return telegram.Denied
 	}
-	os.Stdin.Close()
+	digest := sha256.Sum256(data)
+	c.Cutover = time.Now().Unix()
+	if b, e := os.ReadFile(filepath.Join(root, "cutover")); os.Args[1] == "preflight" {
+	} else if e == nil {
+		if _, e = fmt.Sscan(string(b), &c.Cutover); e != nil {
+			return telegram.Denied
+		}
+	} else {
+		return telegram.Denied
+	}
 	p, owner, topics, e := c.scopes()
 	if e != nil {
 		return e
@@ -93,26 +101,36 @@ func relay() error {
 	defer cancel()
 	check, done := context.WithTimeout(ctx, 25*time.Second)
 	defer done()
-	if wire.VerifyRelay(check, p.BotID, p.Bot) != nil {
+	if wire.CheckDirect(check, p.BotID, p.Bot) != nil {
 		return telegram.Denied
+	}
+	if len(os.Args) == 2 && os.Args[1] == "preflight" {
+		if _, e := claude.EnrolledPair(check, root, filepath.Join(home, ".local/bin/claude")); e != nil {
+			return e
+		}
+		if x, e := continuity.Persona(root, "persona.md"); e != nil || len([]rune(x+agentGuide)) > 1900 {
+			return telegram.Denied
+		}
+		fmt.Println("credentials, identity, webhook, routing and persona ready; no polling")
+		return nil
 	}
 	db, e := store.Open(root)
 	if e != nil {
 		return e
 	}
 	defer db.Close()
-	pair, _, e := claude.PairStatus(check, root, filepath.Join(home, ".local/bin/claude"))
+	pair, e := claude.EnrolledPair(check, root, filepath.Join(home, ".local/bin/claude"))
 	if e != nil {
 		return e
 	}
 	done()
-	persona, e := continuity.Persona(h, "plans/rolex-handoff-20261216/owner-prompt.md")
+	persona, e := continuity.Persona(root, "persona.md")
 	if e != nil {
 		return e
 	}
 	valid := func() bool {
-		b, err := os.ReadFile(filepath.Join(h, ".env"))
-		return err == nil && fmt.Sprintf("%x", sha256.Sum256(b)) == c.Digest
+		b, err := privateTestFile(configPath)
+		return err == nil && sha256.Sum256(b) == digest
 	}
 	current := func() telegram.Policy {
 		if !valid() {
@@ -120,7 +138,7 @@ func relay() error {
 		}
 		return p
 	}
-	profile := continuity.Profile{Owner: owner, Home: h, Persona: persona + agentGuide, Groups: topics, Skills: map[string]bool{"devops/hermes-telegram-notification-ops": true, "devops/hermes-model-provider-ops": true}}
+	profile := continuity.Profile{Owner: owner, Home: h, Persona: persona + agentGuide, Groups: topics, ForumDefault: true, Skills: map[string]bool{"devops/hermes-telegram-notification-ops": true, "devops/hermes-model-provider-ops": true}}
 	if _, ok := profile.Prompt(owner); !ok {
 		return telegram.Denied
 	}
@@ -147,32 +165,26 @@ func relay() error {
 	if e = g.AttachHistory(owner, h, filepath.Join(root, "history.json")); e != nil {
 		return e
 	}
-	ready := make(chan struct{})
-	exit := make(chan error, 1)
-	go func() { exit <- worker.Serve(ctx, root, g, ready) }()
-	select {
-	case e = <-exit:
-		return e
-	case <-ready:
-	}
-	fmt.Fprintf(os.Stderr, "relay ready: owner DM + %d forum topics, two slots; no polling or scheduling\n", len(topics))
+	g.Download = wire.Download
+	wake, wait := worker.Direct(ctx, g)
+	pollDone := make(chan struct{})
+	go func() { defer close(pollDone); runPolling(ctx, wire, root, intake{c, db, g, wake}) }()
+	defer func() { cancel(); <-pollDone; wait() }()
+	fmt.Fprintf(os.Stderr, "ROLEX direct ready: owner DM + %d topics; shared profile isolated\n", len(topics))
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
-		case e = <-exit:
-			return e
 		case <-ctx.Done():
-			return <-exit
+			return nil
 		case <-tick.C:
 			if !valid() {
 				cancel()
-				<-exit
 				return telegram.Denied
 			}
-			liveStep(ctx, g, wire, owner, topics)
+			liveStep(ctx, g, wire, db, owner, topics)
 			e = g.Deliver(ctx, func(ctx context.Context, d store.Delivery) (int64, error) {
-				if d.Scope != owner && topics[d.Scope] == "" {
+				if d.Scope != owner && !allowedForum(d.Scope, topics) {
 					return 0, telegram.Denied
 				}
 				if l := g.LiveFor(d.Seq); l != nil && d.Command == "" && d.Job == 0 {
@@ -182,7 +194,7 @@ func relay() error {
 							fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)
 						} else {
 							g.LiveDrop(d.Seq)
-							fmt.Fprintln(os.Stderr, "relay telegram receipt verified")
+							fmt.Fprintln(os.Stderr, "telegram delivery confirmed")
 							return l.Msg, nil
 						}
 					}
@@ -197,12 +209,12 @@ func relay() error {
 					fmt.Fprintln(os.Stderr, "relay send error:", redactErr(err))
 				}
 				if err == nil {
-					fmt.Fprintln(os.Stderr, "relay telegram receipt verified")
+					fmt.Fprintln(os.Stderr, "telegram delivery confirmed")
 				}
 				return id, err
 			})
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				fmt.Fprintln(os.Stderr, "relay delivery not confirmed; no automatic replay")
+				fmt.Fprintln(os.Stderr, "telegram delivery unconfirmed; no automatic replay")
 			}
 		}
 	}
@@ -216,4 +228,15 @@ func redactErr(err error) string {
 		m = m[:300]
 	}
 	return m
+}
+
+func allowedForum(s telegram.Scope, topics map[telegram.Scope]string) bool {
+	if s.Kind != "topic" || s.Thread < 1 {
+		return false
+	}
+	if topics[s] != "" {
+		return true
+	}
+	s.Thread = 1
+	return topics[s] != ""
 }

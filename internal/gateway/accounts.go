@@ -25,7 +25,7 @@ func NewDualScoped(db *store.Store, policy func() telegram.Policy, profile conti
 	})
 }
 
-// NewDualAgent gives the exact owner (DM and owner-only forum topics, privileged policy) the full
+// NewDualAgent gives the exact owner a scope-specific restricted
 // native tool set with streamed progress. Everything else is denied by the policy snapshot.
 func NewDualAgent(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
 	var self *Engine
@@ -37,7 +37,7 @@ func NewDualAgent(db *store.Store, policy func() telegram.Policy, profile contin
 		if self != nil {
 			m = self.Model()
 		}
-		return pair.OpenAgent(context.Background(), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, m, prompt, t.Native, t.Resume)
+		return pair.OpenAgent(context.Background(), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
 	})
 	if e == nil {
 		self = g

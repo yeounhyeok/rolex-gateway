@@ -31,8 +31,14 @@ func (g *Engine) SetModelHook(initial string, save func(string)) {
 // modelReply handles /model with g.mu held: show, or switch (idle processes restart with --resume).
 func (g *Engine) modelReply(in *telegram.Input) {
 	arg := strings.ToLower(strings.TrimSpace(in.Text))
+	changed := false
 	g.mmu.Lock()
-	defer g.mmu.Unlock()
+	defer func() {
+		g.mmu.Unlock()
+		if changed {
+			g.pool.DiscardIdle()
+		}
+	}()
 	switch {
 	case arg == "":
 		in.Reply = "현재 모델: " + g.model + "\n변경: /model sonnet · opus · haiku (또는 claude-… 전체 이름)\n다음 메시지부터 적용되며 대화는 이어집니다."
@@ -45,7 +51,7 @@ func (g *Engine) modelReply(in *telegram.Input) {
 		if g.saveModel != nil {
 			g.saveModel(arg)
 		}
-		g.pool.DiscardIdle()
+		changed = true
 		in.Reply = "모델을 " + arg + " 로 바꿨습니다. 다음 메시지부터 적용되며 대화는 이어집니다. (실행 중인 답변은 이전 모델로 끝납니다.)"
 	}
 }

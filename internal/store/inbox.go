@@ -38,6 +38,7 @@ type Turn struct {
 	Slot, IdentityHash    string
 	Supplied              map[string]string
 	Resume                bool
+	FileID, FileType      string
 	Merged                []int64 // queued chat messages folded into this turn
 }
 
@@ -111,6 +112,11 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 	if e != nil {
 		return a, e
 	}
+	if in.FileID != "" {
+		if _, e = tx.Exec("INSERT INTO attachment VALUES(?,?,?)", a.Seq, in.FileID, in.FileType); e != nil {
+			return a, e
+		}
+	}
 	state := "queued"
 	reply := ""
 	switch in.Command {
@@ -131,7 +137,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM inbox i JOIN outbox o USING(seq)
             JOIN bindings b ON b.scope=i.scope AND b.job=i.job
             WHERE i.scope=? AND i.job=? AND i.state='done' AND o.state='sent' AND b.opened=1
-            AND i.seq=(SELECT max(seq) FROM inbox WHERE scope=? AND job=? AND cmd IN ('','/job','/continue')))`, key, id, key, id).Scan(&allowed)
+            AND i.seq=(SELECT max(seq) FROM inbox WHERE scope=? AND job=? AND state!='refused' AND cmd IN ('','/job','/continue')))`, key, id, key, id).Scan(&allowed)
 		if e != nil {
 			return a, e
 		}
@@ -173,7 +179,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		a.Job = a.Seq
 	case "":
 		if in.ReplyID != 0 {
-			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state='sent' UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')`, key, in.ReplyID).Scan(&a.Job)
+			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state='sent' UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/jobs','/model','/new','/stop','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
 			if errors.Is(e, sql.ErrNoRows) {
 				state = "rejected"
 				reply = "이 대화에서 확인할 수 없는 답장입니다."
@@ -196,6 +202,9 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 			}
 		}
 		a.Queued = state == "queued"
+	case "/help", "/start":
+		state = "done"
+		reply = "ROLEX · /model 모델 확인 및 변경 · /new 새 대화 · /stop 중단 · /job 작업 · /jobs 목록 · /continue #번호 요청 · /now 끼어들기 · /queue 대기"
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
 		if e != nil {
@@ -315,9 +324,12 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 		}
 		return t, tx.Commit()
 	}
-	if cmd == "" && t.Job == 0 {
+	if e = tx.QueryRow("SELECT file_id,kind FROM attachment WHERE seq=?", t.Seq).Scan(&t.FileID, &t.FileType); e != nil && e != sql.ErrNoRows {
+		return t, e
+	}
+	if cmd == "" && t.Job == 0 && t.FileID == "" {
 		// Messages typed while the previous answer was running become one turn, in order.
-		rows, qe := tx.Query(`SELECT seq,cmd,body FROM inbox WHERE scope=? AND job=0 AND state='queued' AND seq>? ORDER BY seq LIMIT 9`, k, t.Seq)
+		rows, qe := tx.Query(`SELECT seq,CASE WHEN EXISTS(SELECT 1 FROM attachment WHERE seq=inbox.seq) THEN 'media' ELSE cmd END,body FROM inbox WHERE scope=? AND job=0 AND state='queued' AND seq>? ORDER BY seq LIMIT 9`, k, t.Seq)
 		if qe != nil {
 			return t, qe
 		}

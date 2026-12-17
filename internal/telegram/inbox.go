@@ -23,18 +23,28 @@ type Entity struct {
 	Type           string
 	Offset, Length int
 }
+type File struct {
+	ID   string `json:"file_id"`
+	Size int64  `json:"file_size"`
+	MIME string `json:"mime_type"`
+}
 type Message struct {
-	ID         int64 `json:"message_id"`
-	Date       int64 `json:"date,omitempty"`
-	From       User
-	Chat       Chat
-	Text       string
-	Entities   []Entity
-	Topic      bool     `json:"is_topic_message"`
-	Thread     int64    `json:"message_thread_id"`
-	Reply      *Message `json:"reply_to_message"`
-	SenderChat *Chat    `json:"sender_chat"`
-	Business   string   `json:"business_connection_id"`
+	Caption                                 string `json:"caption"`
+	Photo                                   []File `json:"photo"`
+	Document                                *File  `json:"document"`
+	Voice, Video, Audio, Sticker, Animation json.RawMessage
+	FileID, FileType                        string `json:"-"`
+	ID                                      int64  `json:"message_id"`
+	Date                                    int64  `json:"date,omitempty"`
+	From                                    User
+	Chat                                    Chat
+	Text                                    string
+	Entities                                []Entity
+	Topic                                   bool     `json:"is_topic_message"`
+	Thread                                  int64    `json:"message_thread_id"`
+	Reply                                   *Message `json:"reply_to_message"`
+	SenderChat                              *Chat    `json:"sender_chat"`
+	Business                                string   `json:"business_connection_id"`
 }
 type Update struct {
 	ID      int64 `json:"update_id"`
@@ -70,6 +80,7 @@ type Input struct {
 	Scope                        Scope
 	UpdateID, MessageID, ReplyID int64
 	Command, Text                string
+	FileID, FileType             string
 	Reply                        string // set by the engine for commands it answers itself
 	Interrupt                    bool   // /now: cancel the running chat turn, keep its session
 }
@@ -117,6 +128,9 @@ func (p Policy) Admit(u Update) (Input, error) {
 		s.Kind = "sender"
 	}
 	botReply := m.Reply != nil && m.Reply.From.ID == p.BotID && m.Reply.From.Bot && m.Reply.Chat.ID == s.Chat
+	if botReply && m.Topic && m.Reply.ID == m.Thread {
+		botReply = false
+	}
 	if botReply && (m.Reply.ID <= 0 || (m.Reply.Topic && (s.Kind != "topic" || s.Thread != m.Reply.Thread))) {
 		return Input{}, Denied
 	}
@@ -156,7 +170,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 				return Input{}, Denied
 			}
 			cmd = key
-		case "/job", "/stop", "/new", "/receipt", "/jobs", "/status":
+		case "/help", "/start", "/job", "/stop", "/new", "/receipt", "/jobs", "/status":
 			cmd = key
 		case "/model":
 			if len(text) > len(word)+60 {
@@ -205,6 +219,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 	if !p.Allows(s, cmd != "") {
 		return Input{}, Denied
 	}
+	in.FileID, in.FileType = m.FileID, m.FileType
 	in.Scope = s
 	in.UpdateID = u.ID
 	in.MessageID = m.ID

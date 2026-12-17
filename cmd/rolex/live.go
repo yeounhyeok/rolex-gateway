@@ -75,10 +75,10 @@ func renderLive(tools []string, text string) string {
 
 // liveStep runs on the delivery goroutine only: it creates, edits and retires live messages.
 // A failed edit never retries in a tight loop and never changes what the durable outbox sends.
-func liveStep(ctx context.Context, g *gateway.Engine, wire *tgwire.Client, owner telegram.Scope, topics map[telegram.Scope]string) {
+func liveStep(ctx context.Context, g *gateway.Engine, wire *tgwire.Client, db *store.Store, owner telegram.Scope, topics map[telegram.Scope]string) {
 	now := time.Now()
 	for _, l := range g.LiveTurns() {
-		if l.Scope != owner && topics[l.Scope] == "" {
+		if l.Scope != owner && !allowedForum(l.Scope, topics) {
 			g.LiveDrop(l.Seq)
 			continue
 		}
@@ -107,6 +107,9 @@ func liveStep(ctx context.Context, g *gateway.Engine, wire *tgwire.Client, owner
 				continue
 			}
 			l.Msg, l.Edited = id, now
+			if err := db.TrackLive(l.Seq, id); err != nil {
+				fmt.Fprintln(os.Stderr, "could not persist live id")
+			}
 		case !done.IsZero():
 			if now.Sub(done) > 90*time.Second {
 				_ = wire.Edit(ctx, l.Scope, l.Msg, "⚠️ 응답이 전달되지 않았습니다. 다시 요청해 주세요.")

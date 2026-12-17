@@ -4,6 +4,8 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"rolex/internal/backend/claude"
 	"rolex/internal/session"
 	"rolex/internal/store"
@@ -23,6 +25,7 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
+	Download   func(context.Context, string) ([]byte, error)
 	history    *privateHistory
 	local      *LocalTools
 	db         *store.Store
@@ -174,6 +177,20 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			return err
 		}
 	}
+	if t.FileID != "" {
+		if g.Download == nil {
+			return g.db.MediaFailure(t)
+		}
+		data, err := g.Download(ctx, t.FileID)
+		if err != nil {
+			return g.db.MediaFailure(t)
+		}
+		var ok bool
+		ctx, ok = claude.WithAttachment(ctx, t.FileType, data)
+		if !ok {
+			return g.db.MediaFailure(t)
+		}
+	}
 	var delta func(string)
 	if t.Job == 0 && t.Command == "" {
 		for _, m := range t.Merged {
@@ -211,7 +228,14 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if errors.Is(err, claude.ErrAccount) {
 		return accountUnavailable()
 	}
+	if errors.Is(err, claude.ErrAuthRefresh) || errors.Is(err, claude.ErrLimit) {
+		fmt.Fprintf(os.Stderr, "seq=%d slot=%s provider_refusal=%v\n", t.Seq, t.Slot, err)
+		return g.db.ProviderRefused(t, errors.Is(err, claude.ErrLimit))
+	}
 	confirmed := err == nil && ctx.Err() == nil
+	if g.live != nil {
+		fmt.Fprintf(os.Stderr, "seq=%d slot=%s confirmed=%t resume=%t\n", t.Seq, t.Slot, confirmed, t.Resume)
+	}
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
 	if e != nil || !confirmed {
 		g.pool.Discard(t.Native)

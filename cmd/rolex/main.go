@@ -24,9 +24,9 @@ func historyCheck(home, file, bot string) bool {
 	return e == nil && json.Unmarshal(data, &m) == nil && bot != "" && bot == m.Bot && legacy.CheckDM(ctx, home, file, m)
 }
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "relay" {
+	if len(os.Args) == 2 && (os.Args[1] == "direct" || os.Args[1] == "preflight") {
 		if relay() != nil {
-			fmt.Fprintln(os.Stderr, "relay stopped: check policy, identity, transport and lock")
+			fmt.Fprintln(os.Stderr, "direct stopped: check policy, identity, transport and lock")
 			os.Exit(1)
 		}
 		return

@@ -49,11 +49,15 @@ func New(token string) (*Client, error) {
 var errResponse = errors.New("invalid Telegram response")
 
 // errParse: Telegram rejected the HTML entities before doing anything.
+var errSame = errors.New("Telegram message unchanged")
 var errParse = errors.New("Telegram rejected formatting")
 
 // Never expose a URL (contains the token), response description or message body
 // through returned errors. Reject truncated, trailing and oversized responses.
 func (c *Client) post(ctx context.Context, method string, body, result any) error {
+	return c.postAttempt(ctx, method, body, result, true)
+}
+func (c *Client) postAttempt(ctx context.Context, method string, body, result any, canRetry bool) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return errors.New("invalid Telegram request")
@@ -73,8 +77,27 @@ func (c *Client) post(ctx context.Context, method string, body, result any) erro
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == 429 && canRetry {
+			var rate struct {
+				Parameters struct {
+					Delay int `json:"retry_after"`
+				}
+			}
+			if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&rate) == nil && rate.Parameters.Delay > 0 && rate.Parameters.Delay <= 30 {
+				resp.Body.Close()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Duration(rate.Parameters.Delay) * time.Second):
+				}
+				return c.postAttempt(ctx, method, body, result, false)
+			}
+		}
 		if resp.StatusCode == http.StatusBadRequest {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if method == "editMessageText" && bytes.Contains(b, []byte("message is not modified")) {
+				return errSame
+			}
 			if bytes.Contains(b, []byte("parse entities")) {
 				return errParse
 			}
@@ -106,6 +129,9 @@ func (c *Client) Edit(ctx context.Context, s telegram.Scope, id int64, text stri
 	var sent telegram.Message
 	body := map[string]any{"chat_id": s.Chat, "message_id": id, "text": Rich(text), "parse_mode": "HTML", "link_preview_options": map[string]bool{"is_disabled": true}}
 	if err := c.post(ctx, "editMessageText", body, &sent); err != nil {
+		if err == errSame {
+			return nil
+		}
 		if err != errParse { // HTML rejected: show the text as written
 			return err
 		}

@@ -40,3 +40,35 @@ func (s *Store) Supplied(t Turn, name, digest string) (bool, error) {
 	}
 	return err == nil && found == digest, err
 }
+
+// Only a proven pre-execution refusal can keep the previous confirmed session.
+// An unconfirmed first session may already exist on disk and must not be reused.
+func (s *Store) ProviderRefused(t Turn, limit bool) error {
+	reason := "Claude 인증 갱신에 실패했습니다."
+	if limit {
+		reason = "Claude 사용량 한도에 도달했습니다."
+	}
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	r, e := tx.Exec("UPDATE inbox SET state='refused' WHERE seq=? AND scope=? AND job=? AND state='running'", t.Seq, t.Scope.Key(), t.Job)
+	if e != nil {
+		return e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	if _, e = tx.Exec("DELETE FROM bindings WHERE native=? AND opened=0", t.Native); e != nil {
+		return e
+	}
+	if e = answer(tx, t.Seq, reason+" 도구 실행 전 멈췄습니다. 이전 대화는 유지됩니다. 잠시 후 다시 요청해 주세요."); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func (s *Store) MediaFailure(t Turn) error {
+	return s.reject(t, "첨부파일을 가져오거나 형식을 확인하지 못했습니다. 5MiB 이하 사진, PDF 또는 텍스트 파일로 다시 보내 주세요.")
+}

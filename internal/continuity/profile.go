@@ -16,6 +16,7 @@ import (
 // Only explicitly configured owner DM has access to the Hermes root. Group
 // prompts come from a separate map and cannot request memory or skill files.
 type Profile struct {
+	ForumDefault  bool
 	Owner         telegram.Scope
 	Home, Persona string
 	Groups        map[telegram.Scope]string
@@ -33,6 +34,10 @@ func (p Profile) Prompt(s telegram.Scope) (string, bool) {
 		x = p.Persona
 	} else if s.Chat < 0 && (s.Kind == "topic" || s.Kind == "sender") {
 		x = p.Groups[s]
+		if x == "" && p.ForumDefault && s.Kind == "topic" && s.Thread > 0 {
+			s.Thread = 1
+			x = p.Groups[s]
+		}
 	}
 	x = strings.TrimSpace(x)
 	return x, x != "" && utf8.RuneCountInString(x) <= 2000

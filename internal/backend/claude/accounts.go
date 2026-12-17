@@ -152,14 +152,14 @@ func (p Pair) Open(ctx context.Context, id Identity, model, prompt, native strin
 	return p.OpenScoped(ctx, id, model, prompt, native, resume, false)
 }
 func (p Pair) OpenScoped(ctx context.Context, id Identity, model, prompt, native string, resume, ownerTools bool) (*Client, error) {
-	return p.open(ctx, id, model, prompt, native, resume, ownerTools, false)
+	return p.open(ctx, id, model, prompt, native, resume, ownerTools, false, false)
 }
 
 // OpenAgent is for the exact owner scope only (checked by the caller before the policy snapshot).
-func (p Pair) OpenAgent(ctx context.Context, id Identity, model, prompt, native string, resume bool) (*Client, error) {
-	return p.open(ctx, id, model, prompt, native, resume, false, true)
+func (p Pair) OpenAgent(ctx context.Context, id Identity, model, prompt, native string, resume, forum bool) (*Client, error) {
+	return p.open(ctx, id, model, prompt, native, resume, false, true, forum)
 }
-func (p Pair) open(ctx context.Context, id Identity, model, prompt, native string, resume, ownerTools, agent bool) (*Client, error) {
+func (p Pair) open(ctx context.Context, id Identity, model, prompt, native string, resume, ownerTools, agent, forum bool) (*Client, error) {
 	for i, entry := range p.IDs {
 		if id == entry && id.Fingerprint != "" {
 			c := p.profiles[i]
@@ -175,6 +175,7 @@ func (p Pair) open(ctx context.Context, id Identity, model, prompt, native strin
 			if e != nil || fp != id.Fingerprint {
 				return nil, ErrAccount
 			}
+			c.Forum = forum
 			c.Prompt = prompt
 			c.Model = model
 			if ownerTools {
@@ -188,4 +189,43 @@ func (p Pair) open(ctx context.Context, id Identity, model, prompt, native strin
 		}
 	}
 	return nil, ErrAccount
+}
+
+// Enroll only after verifying both accounts. On later restarts a down account
+// must not take Telegram, the shared queue, and the other account offline.
+// Every native open still probes the precise original identity.
+func EnrolledPair(ctx context.Context, root, bin string) (Pair, error) {
+	path := filepath.Join(root, "account-identities")
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		p, _, e := PairStatus(ctx, root, bin)
+		if e != nil {
+			return Pair{}, e
+		}
+		b, _ = json.Marshal(p.IDs)
+		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return Pair{}, e
+		}
+		defer f.Close()
+		if _, e = f.Write(b); e != nil {
+			return Pair{}, e
+		}
+		return p, f.Sync()
+	}
+	var p Pair
+	if err != nil || json.Unmarshal(b, &p.IDs) != nil {
+		return Pair{}, ErrAccount
+	}
+	for i, name := range []string{First, Second} {
+		cfg, e := Native(root, bin, name, false)
+		if e != nil {
+			return Pair{}, e
+		}
+		p.profiles[i] = cfg
+	}
+	if !p.Valid() {
+		return Pair{}, ErrAccount
+	}
+	return p, nil
 }

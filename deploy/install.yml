@@ -1,0 +1,28 @@
+---
+- name: ROLEX Telegram handover on arm2
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo: /home/ubuntu/work/rolex-gateway
+    digest: 8800fbcf8c4dfb416e20d59a5506af0ff53ba5964a325ebe66a95bce9f35e429
+  tasks:
+    - name: Verify staged build
+      ansible.builtin.stat:
+        path: "{{ repo }}/bin/direct"
+        checksum_algorithm: sha256
+      register: build
+      failed_when: build.stat.checksum | default('') != digest or lookup('env','USER') != 'ubuntu' or lookup('pipe','hostname') != 'arm2'
+    - name: Check currently installed binary
+      ansible.builtin.stat:
+        path: /home/ubuntu/.rolex/direct
+        checksum_algorithm: sha256
+      register: live
+    - name: Switch a single consumer after the preflight and queue drain
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -B, "{{ repo }}/deploy/activate.py", --install, "{{ digest }}"]
+      when: live.stat.checksum | default('') != digest or force_deploy | default(false) | bool
+    - name: Require direct and research queue heartbeats
+      ansible.builtin.command: /usr/bin/python3 -B /home/ubuntu/.rolex/health.py
+      changed_when: false
+      when: not ansible_check_mode
