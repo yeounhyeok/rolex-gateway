@@ -143,7 +143,7 @@ def agent(job, observation):
         env = environment()
         env.update(CLAUDE_CONFIG_DIR=str(base / '.claude'), DISABLE_AUTOUPDATER='1',
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1',
-                   BASH_MAX_OUTPUT_LENGTH='8000')
+                   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE='75', BASH_MAX_OUTPUT_LENGTH='8000')
         args = [str(HOME / '.local/bin/claude'), '-p', '--model', job.get('model') or 'claude-sonnet-5-5',
                 '--effort', job.get('effort') or 'high',
                 '--max-turns', '35', '--no-session-persistence', '--strict-mcp-config',

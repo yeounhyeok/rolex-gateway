@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
 	"testing"
 )
@@ -14,6 +15,17 @@ func TestLiveAccumulates(t *testing.T) {
 	tools, text, v, done := l.View()
 	if len(tools) != 1 || text != "앞\n\n뒤" || v != 3 || !done.IsZero() {
 		t.Fatalf("%v %q %d", tools, text, v)
+	}
+	l.add(backend.CompactStart)
+	if !l.Compacting() {
+		t.Fatal("missing compact notice")
+	}
+	l.add(backend.CompactEnd)
+	if l.Compacting() {
+		t.Fatal("stale compact notice")
+	}
+	if got, body, version, _ := l.View(); body != text || len(got) != len(tools) || version != v+2 {
+		t.Fatal("progress leaked into content")
 	}
 	l.finish()
 	if _, _, _, d := g.LiveFor(5).View(); d.IsZero() {

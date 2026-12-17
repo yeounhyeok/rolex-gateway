@@ -19,7 +19,12 @@ type Stream interface {
 	Close()
 }
 
-const ToolMark = "\uE000"
+const (
+	CompactPercent = 75
+	ToolMark       = "\uE000"
+	CompactStart   = "\uE001compact"
+	CompactEnd     = "\uE001ready"
+)
 
 var ErrAccount = errors.New("native account not verified")
 var ErrProtocol = errors.New("unconfirmed native turn")

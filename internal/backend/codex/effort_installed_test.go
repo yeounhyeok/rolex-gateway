@@ -20,8 +20,20 @@ func TestInstalledReasoning(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	rpc, err := c.start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rpc.close()
+	stop := context.AfterFunc(ctx, rpc.kill)
+	defer stop()
+	windows := rpc.windows(c)
 	for _, m := range c.Models {
-		t.Log(m, c.Efforts[m])
+		limit := compactLimit(windows[m])
+		t.Log(m, windows[m], limit)
+		if limit == 0 || limit != windows[m]*3/4 {
+			t.Errorf("unverified compaction for %s", m)
+		}
 		if !slices.Contains(c.Efforts[m], "high") {
 			t.Error("high absent")
 		}

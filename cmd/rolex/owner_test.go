@@ -36,6 +36,7 @@ config=os.environ["CLAUDE_CONFIG_DIR"]
 if a[1]=="auth":
  print(json.dumps(dict(loggedIn=True,authMethod='claude.ai',apiProvider='firstParty',orgId=os.path.basename(home),email='fixture@example.invalid',configDirectory=config)))
  sys.exit(0)
+assert os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]=="75"
 assert config.startswith(home+"/test/accounts/") and os.getcwd()==os.path.dirname(config)+"/work"
 assert a[a.index('--permission-mode')+1]=="bypassPermissions"
 assert "--restricted" not in a and a[a.index("--add-dir")+1]==home
@@ -51,9 +52,14 @@ for raw in sys.stdin:
  if 'Orchid' in current:assert 'Orchid local-only evidence' in str(msg)
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
  if "stream fixture" in current:
+  import time
+  print(json.dumps(dict(type="system",subtype="status",status="compacting",session_id=sid)),flush=True)
+  for _ in range(150):
+   if os.path.exists(home+"/compact-released"):break
+   time.sleep(.03)
+  print(json.dumps(dict(type="system",subtype="compact_boundary",session_id=sid)))
   print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))
   print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text="자료를 확인하고 있습니다. 다음")))),flush=True)
-  import time
   for _ in range(100):
    if os.path.exists(home+"/released"):break
    time.sleep(.03)
@@ -243,12 +249,33 @@ for raw in sys.stdin:
 	if v, e := db.ResearchSeen(uid); v || e != nil {
 		t.Fatal("callback reached Hermes")
 	}
+	edits := liveEdits{}
 	msg.Text = "@" + relayName + " stream fixture"
 	if a, b := send(msg); !a || b {
 		t.Fatal("stream")
 	}
 	end := make(chan error, 1)
 	go func() { end <- g.Work(ctx) }()
+	until := time.Now().Add(3 * time.Second)
+	var preview *gateway.Live
+	for time.Now().Before(until) && preview == nil {
+		for _, l := range g.LiveTurns() {
+			if l.Compacting() {
+				preview = l
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if preview == nil {
+		t.Fatal("missing native compaction event")
+	}
+	edits.liveStep(ctx, g, &wire, db, owner, topics)
+	if !strings.Contains(wire.body, "🧠 이전 대화 정리 중") {
+		t.Fatal(wire.body)
+	}
+	preview.Edited = time.Now().Add(-liveGap)
+	must(os.WriteFile(filepath.Join(dir, "compact-released"), nil, 0600))
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		ready := false
@@ -263,8 +290,8 @@ for raw in sys.stdin:
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	liveStep(ctx, g, &wire, db, owner, topics)
-	if !strings.Contains(wire.body, "🔧 Bash") || !strings.Contains(wire.body, "자료를") || strings.Contains(wire.body, "secret-command") {
+	edits.liveStep(ctx, g, &wire, db, owner, topics)
+	if strings.Contains(wire.body, "정리 중") || !strings.Contains(wire.body, "🔧 Bash") || !strings.Contains(wire.body, "자료를") || strings.Contains(wire.body, "secret-command") {
 		t.Fatal("shared live preview", wire.body)
 	}
 	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))

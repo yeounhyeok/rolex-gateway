@@ -334,7 +334,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		delta = func(piece string) {
 			if strings.HasPrefix(piece, backend.ToolMark) {
 				toolCount++
-			} else if firstMS < 0 && strings.TrimSpace(piece) != "" {
+			} else if firstMS < 0 && piece != backend.CompactStart && piece != backend.CompactEnd && strings.TrimSpace(piece) != "" {
 				firstMS = time.Since(claimed).Milliseconds()
 			}
 			if emit != nil {

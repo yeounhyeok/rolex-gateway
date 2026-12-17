@@ -8,7 +8,7 @@ import (
 	"rolex/internal/gateway"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
-
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -52,12 +52,6 @@ func header(tools []string) string {
 		h = fmt.Sprintf("(앞선 도구 %d개 생략)\n", skipped) + h
 	}
 	return h + "\n\n"
-}
-func first(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
 
@@ -104,9 +98,59 @@ type liveWire interface {
 	Edit(context.Context, telegram.Scope, int64, string) error
 }
 
-func liveStep(ctx context.Context, g *gateway.Engine, wire liveWire, db *store.Store, owner telegram.Scope, topics map[telegram.Scope]string) {
+// Each forum shares one edit budget across topics. Allow a quick initial
+// burst, then refill gradually. Placeholders and final delivery stay independent.
+type liveEdits map[int64]time.Time
+
+func (edits liveEdits) allow(chat int64, now time.Time) bool {
+	if chat > 0 {
+		return true
+	}
+	next := edits[chat]
+	if next.After(now) {
+		return false
+	}
+	if earliest := now.Add(-16 * time.Second); next.Before(earliest) {
+		next = earliest
+	}
+	edits[chat] = next.Add(4 * time.Second)
+	return true
+}
+
+const liveGap = time.Second
+const liveHeartbeat = 8 * time.Second
+
+func liveProgress(l *gateway.Live, tools []string, text string, now time.Time) string {
+	note := l.NoteText()
+	var body string
+	switch {
+	case note != "":
+		body = note
+	case l.Compacting():
+		body = header(tools)
+		if strings.TrimSpace(text) != "" {
+			body = strings.TrimSuffix(renderLive(tools, text), " ▍") + "\n\n"
+		}
+		body += "🧠 이전 대화 정리 중"
+	default:
+		body = renderLive(tools, text)
+	}
+	if elapsed := l.Elapsed(now); elapsed >= liveHeartbeat {
+		label := "작업 중"
+		if note != "" {
+			label = "대기 중"
+		}
+		body += fmt.Sprintf("\n\n⏱ %s · %s", label, elapsed.Truncate(time.Second))
+	}
+	return body
+}
+
+func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liveWire, db *store.Store, owner telegram.Scope, topics map[telegram.Scope]string) {
 	now := time.Now()
-	for _, l := range g.LiveTurns() {
+	turns := g.LiveTurns()
+	// Let the longest-waiting topic spend the next shared edit first.
+	sort.Slice(turns, func(i, j int) bool { return turns[i].Edited.Before(turns[j].Edited) })
+	for _, l := range turns {
 		if l.Scope != owner && (!allowedForum(l.Scope, topics) || !g.AudienceOK(ctx, l.Scope)) {
 			g.LiveDrop(l.Seq)
 			continue
@@ -123,34 +167,20 @@ func liveStep(ctx context.Context, g *gateway.Engine, wire liveWire, db *store.S
 			tools = publicTools(tools)
 			text = sharedPreview(text)
 		}
-		gap := 1200 * time.Millisecond
-		if l.Scope.Kind == "topic" {
-			gap = 3 * time.Second
-		}
-		progress := func() string {
-			body := first(l.NoteText(), renderLive(tools, text))
-			if elapsed := l.Elapsed(now); elapsed >= 15*time.Second {
-				label := "작업 중"
-				if l.NoteText() != "" {
-					label = "대기 중"
-				}
-				body += fmt.Sprintf("\n\n⏱ %s · %s", label, elapsed.Truncate(time.Second))
-			}
-			return body
-		}
 		switch {
 		case l.Msg == 0 && !done.IsZero():
 			if now.Sub(done) > 2*time.Minute {
 				g.LiveDrop(l.Seq)
 			}
 		case l.Msg == 0:
-			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Body: progress(), ProgressID: 1})
+			body := liveProgress(l, tools, text, now)
+			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Body: body, ProgressID: 1})
 			if err != nil || id <= 0 {
 				fmt.Fprintln(os.Stderr, "relay live placeholder failed:", err)
 				g.LiveDrop(l.Seq)
 				continue
 			}
-			l.Msg, l.Edited, l.Shown = id, now, version
+			l.Msg, l.Edited, l.Shown, l.LastBody = id, now, version, body
 			if err := db.TrackLive(l.Seq, id); err != nil {
 				fmt.Fprintln(os.Stderr, "could not persist live id")
 			}
@@ -159,10 +189,18 @@ func liveStep(ctx context.Context, g *gateway.Engine, wire liveWire, db *store.S
 				_ = wire.Edit(ctx, l.Scope, l.Msg, "⚠️ 응답이 전달되지 않았습니다. 다시 요청해 주세요.")
 				g.LiveDrop(l.Seq)
 			}
-		case version != l.Shown && now.Sub(l.Edited) >= gap || now.Sub(l.Edited) >= 15*time.Second:
-			l.Edited = now
-			if err := wire.Edit(ctx, l.Scope, l.Msg, progress()); err == nil {
+		case version != l.Shown && now.Sub(l.Edited) >= liveGap || now.Sub(l.Edited) >= liveHeartbeat:
+			body := liveProgress(l, tools, text, now)
+			if body == l.LastBody {
 				l.Shown = version
+				continue
+			}
+			if !edits.allow(l.Scope.Chat, now) {
+				continue
+			}
+			l.Edited = now
+			if err := wire.Edit(ctx, l.Scope, l.Msg, body); err == nil {
+				l.Shown, l.LastBody = version, body
 			} else {
 				fmt.Fprintln(os.Stderr, "relay live edit failed:", err)
 			}

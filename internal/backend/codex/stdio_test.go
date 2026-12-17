@@ -14,6 +14,13 @@ import (
 func TestRPC(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake")
+	if err := os.Mkdir(filepath.Join(dir, ".codex"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	modelCache := `{"models":[{"slug":"gpt-fixture","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95}]}`
+	if err := os.WriteFile(filepath.Join(dir, ".codex", "models_cache.json"), []byte(modelCache), 0600); err != nil {
+		t.Fatal(err)
+	}
 	e := os.WriteFile(bin, []byte(`#!/usr/bin/python3
 import sys, json, os
 tid="00000000-0000-0000-0000-000000000011"
@@ -28,13 +35,20 @@ for line in sys.stdin:
  if k=="initialize":r={"userAgent":"fixture"}
  elif k=="account/read":r=dict(userId="uid",account=dict(type="chatgpt",email="tester@example.invalid"))
  elif k=="model/list":r={"data":[dict(model="gpt-fixture",isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="high")])]}
+ elif k=="config/read":
+  assert p["cwd"]==os.getcwd() and not p["includeLayers"]
+  r=dict(config=dict(model_context_window=500000 if os.path.exists("override") else None))
  elif k.startswith("thread/"):
   assert p["config"]["model_reasoning_effort"]=="high"
   assert p["config"]["tool_output_token_limit"]==2400
-  assert p["config"]["model_auto_compact_token_limit"]==64000
+  assert p["config"]["model_auto_compact_token_limit"]==(193800 if k=="thread/start" else 356250)
+  assert p["config"]["model_auto_compact_token_limit_scope"]=="total"
+  assert p["config"]["model_post_turn_compact_threshold_percent"]==75
   r=dict(model=p["model"],cwd=os.getcwd(),thread={"id":tid},approvalPolicy="never",sandbox={"type":"dangerFullAccess"})
  elif k=="turn/start":
   emit(id=m["id"],result=dict(turn={"id":"t"}))
+  event("item/started",item=dict(type="contextCompaction"))
+  event("item/completed",item=dict(type="contextCompaction"))
   event("item/agentMessage/delta",delta="answer")
   if p["input"][-1]["text"]=="ok":assert p["effort"]=="high"
   if p["input"][-1]["text"]=="hang":continue
@@ -66,7 +80,11 @@ for line in sys.stdin:
 		if in == "reroute" {
 			want = "gpt-other"
 		}
-		r, err := s.Send(ctx, in, nil)
+		var progress []string
+		r, err := s.Send(ctx, in, func(s string) { progress = append(progress, s) })
+		if !r.Compacted || strings.Join(progress, "") != backend.CompactStart+backend.CompactEnd+"answer" {
+			t.Fatal("invalid compaction progress", progress, err)
+		}
 		if err != nil || r.Text != "answer" || id == "" || r.Model != want {
 			t.Fatal("failure", r.Model, err)
 		}
@@ -76,15 +94,42 @@ for line in sys.stdin:
 	}
 	s.Close()
 	s = &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Thread: strings.Replace(id, "11", "22", 1)}
+	if err := os.WriteFile(filepath.Join(dir, "override"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, e = s.Send(ctx, "ok", nil); e != backend.ErrAccount {
 		t.Fatal("wrong thread accepted", e)
 	}
 	s.Close()
-	s = &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Thread: id}
+	s = &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Thread: id, Effort: "high"}
+	if r, err := s.Send(ctx, "ok", nil); err != nil || r.Text != "answer" {
+		t.Fatal("resumed thread", r, err)
+	}
 	sub, stop := context.WithCancel(ctx)
 	defer stop()
-	if _, e = s.Send(sub, "hang", func(string) { stop() }); e == nil || ctx.Err() != nil {
+	if _, e = s.Send(sub, "hang", func(piece string) {
+		if piece == "answer" {
+			stop()
+		}
+	}); e == nil || ctx.Err() != nil {
 		t.Fatal("interrupt failed")
 	}
 	s.Close()
+}
+
+func TestModelWindow(t *testing.T) {
+	for _, tt := range []struct{ base, max, percent, override, want int64 }{
+		{272000, 872000, 95, 0, 193800},
+		{500000, 872000, 95, 0, 356250},
+		{272000, 872000, 95, 1000000, 621300},
+		{272000, 872000, 95, 128000, 91200},
+		{128000, 0, 100, 0, 96000},
+		{0, 0, 0, 0, 0},
+		{272000, 0, 120, 0, 0},
+	} {
+		w := modelWindow{Default: tt.base, Maximum: tt.max, Effective: tt.percent}
+		if got := compactLimit(w.usable(tt.override)); got != tt.want {
+			t.Errorf("%+v got %d", tt, got)
+		}
+	}
 }

@@ -8,6 +8,14 @@ import (
 	"testing"
 )
 
+func TestCompactionPercentage(t *testing.T) {
+	for _, cfg := range []Config{{}, {ownerHome: t.TempDir()}, {apiKeyFile: "fixture"}} {
+		if !slices.Contains(cfg.env(), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75") {
+			t.Fatal("compaction policy missing")
+		}
+	}
+}
+
 func TestOwnerOutputLimit(t *testing.T) {
 	cfg := Config{Home: t.TempDir(), ownerHome: t.TempDir()}
 	if !slices.Contains(cfg.env(), "BASH_MAX_OUTPUT_LENGTH=8000") {

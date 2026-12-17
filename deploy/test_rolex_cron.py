@@ -20,6 +20,12 @@ class CronTest(unittest.TestCase):
                         next_run_at=self.anchor.isoformat(), monitor_script='backup.sh',
                         monitor_state=dict(last_output_hash=hashlib.sha256(b'OK').hexdigest()))
 
+    def test_agent_compaction(self):
+        with patch.object(rc, 'account') as account, patch.object(rc, 'execute', return_value='OK') as execute:
+            account.return_value.__enter__.return_value = Path('/fixture')
+            rc.agent(dict(prompt='test'), '')
+            self.assertEqual(execute.call_args.args[3]['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'], '75')
+
     def test_account_order(self):
         with tempfile.TemporaryDirectory() as d, patch.object(rc, 'ROOT', Path(d)):
             first, second = 'Claude-1-new', 'Claude-2-new'

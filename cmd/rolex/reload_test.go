@@ -27,6 +27,9 @@ func TestHotProfile(t *testing.T) {
 	set("persona.md", "first")
 	refresh := refreshProfile(h, s, nil, liveProfile(h, s, nil, "first"), &continuity.Library{})
 	a, _ := refresh().Prompt(s)
+	if !strings.Contains(a, "30초 이상") || !strings.Contains(a, "deploy/background.py") {
+		t.Fatal("independent long commands must be handed off at launch")
+	}
 	set("operations.md", "new recovery rules")
 	set("persona.md", "second")
 	set("skills/devops/updated/SKILL.md", "use MEDIA:/image.png and browser_exec")

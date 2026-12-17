@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"rolex/internal/backend"
+	"slices"
 	"testing"
 )
 
@@ -40,6 +42,9 @@ func TestResumeIgnoresBackgroundNotifications(t *testing.T) {
 	script := `#!/bin/sh
 read input
 cat <<'END'
+{"type":"system","subtype":"status","status":"compacting","session_id":"` + id + `","parent_tool_use_id":"child"}
+{"type":"system","subtype":"status","status":"compacting","session_id":"` + id + `"}
+{"type":"system","subtype":"compact_boundary","session_id":"` + id + `"}
 {"type":"system","subtype":"task_notification","message":"background completed"}
 {"type":"user","message":{"content":"<task-notification>background</task-notification>"}}
 {"type":"user","message":{"content":[{"type":"tool_result","content":"raw output"}]}}
@@ -56,7 +61,11 @@ END
 		t.Fatal(e)
 	}
 	defer c.Close()
-	r, e := c.Send(context.Background(), "test", func(string) { t.Error("echo or progress leak") })
+	var events []string
+	r, e := c.Send(context.Background(), "test", func(v string) { events = append(events, v) })
+	if !r.Compacted || !slices.Equal(events, []string{backend.CompactStart, backend.CompactEnd}) {
+		t.Fatal("unexpected system events", events)
+	}
 	if e != nil || r.Text != "OK" || r.Model != "claude-sonnet-5-5" {
 		t.Fatal("task notification dropped active turn", e)
 	}

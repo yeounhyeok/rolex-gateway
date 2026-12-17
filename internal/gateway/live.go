@@ -18,6 +18,8 @@ type Live struct {
 	Msg         int64
 	Edited      time.Time
 	Shown       int
+	LastBody    string
+	compacting  bool
 	mu          sync.Mutex
 	tools       []string
 	text        strings.Builder
@@ -46,9 +48,25 @@ func (l *Live) close(s string) {
 	}
 }
 
+func (l *Live) Compacting() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.compacting
+}
+
 func (l *Live) add(s string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if s == backend.CompactStart || s == backend.CompactEnd {
+		active := s == backend.CompactStart
+		if active != l.compacting {
+			l.compacting = active
+			l.version++
+		}
+		return
+	}
+	// A real delta also retires the notice if a provider omitted its end event.
+	l.compacting = false
 	if line, ok := strings.CutPrefix(s, backend.ToolMark); ok {
 		l.tools = append(l.tools, line)
 		if len(l.tools) > 40 {

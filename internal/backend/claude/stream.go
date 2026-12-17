@@ -175,16 +175,16 @@ func (c *Client) Close() {
 
 type event struct {
 	Result
-	Type, Subtype  string
-	PermissionMode string            `json:"permissionMode"`
-	ID             string            `json:"session_id"`
-	Failed         *bool             `json:"is_error"`
-	Tools          []string          `json:"tools"`
-	Servers        []json.RawMessage `json:"mcp_servers"`
-	Parent         string            `json:"parent_tool_use_id"`
-	Event          struct{ Delta struct{ Type, Text string } }
-	APIError       bool `json:"isApiErrorMessage"`
-	Message        struct {
+	Type, Subtype, Status string
+	PermissionMode        string            `json:"permissionMode"`
+	ID                    string            `json:"session_id"`
+	Failed                *bool             `json:"is_error"`
+	Tools                 []string          `json:"tools"`
+	Servers               []json.RawMessage `json:"mcp_servers"`
+	Parent                string            `json:"parent_tool_use_id"`
+	Event                 struct{ Delta struct{ Type, Text string } }
+	APIError              bool `json:"isApiErrorMessage"`
+	Message               struct {
 		Model   string
 		Content []struct {
 			Type, Name, Text string
@@ -275,7 +275,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 		}
 		switch h.Type {
 		case "system":
-			if h.Subtype != "init" && h.Subtype != "compact_boundary" {
+			if h.Subtype != "init" && h.Subtype != "compact_boundary" && h.Subtype != "status" {
 				continue
 			}
 		case "assistant", "stream_event", "result", "control_request":
@@ -294,6 +294,16 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 		case "system":
 			if v.Subtype == "compact_boundary" {
 				compacted = true
+				if delta != nil {
+					delta(backend.CompactEnd)
+				}
+			}
+			if v.Subtype == "status" && delta != nil && v.ID == c.id {
+				if v.Status == "compacting" {
+					delta(backend.CompactStart)
+				} else {
+					delta(backend.CompactEnd)
+				}
 			}
 			if v.Subtype == "init" {
 				if c.yolo && (v.PermissionMode != "bypassPermissions" || !containsOwnerTools(v.Tools)) {

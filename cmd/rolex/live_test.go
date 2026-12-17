@@ -1,8 +1,10 @@
 package main
 
 import (
+	"rolex/internal/gateway"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -51,5 +53,29 @@ func TestGroupPreview(t *testing.T) {
 	}
 	if labels := publicTools([]string{"🔧 Bash", "🔧 Bash: secret", "raw output"}); len(labels) != 1 || labels[0] != "🔧 Bash" {
 		t.Fatal("unknown label")
+	}
+}
+
+func TestPreviewSchedule(t *testing.T) {
+	now := time.Now()
+	l := &gateway.Live{Started: now.Add(-liveHeartbeat)}
+	if got := liveProgress(l, nil, "", now); !strings.Contains(got, "작업 중 · 8s") {
+		t.Fatal(got)
+	}
+	edits := liveEdits{}
+	n := 0
+	for i := 0; i < 60; i++ {
+		when := now.Add(time.Duration(i) * liveGap)
+		if edits.allow(-1, when) {
+			n++
+		} else if i < 4 {
+			t.Fatal("initial burst blocked")
+		}
+		if !edits.allow(1, when) {
+			t.Fatal("forum edits affected DM")
+		}
+	}
+	if n > 19 || n < 15 {
+		t.Fatal(n)
 	}
 }

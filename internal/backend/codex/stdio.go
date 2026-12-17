@@ -210,10 +210,18 @@ func (s *Stream) open(ctx context.Context) error {
 	// Limit history growth in ROLEX only. Keep the native thread and its
 	// compaction summary, including when the process resumes after idling.
 	cfg := obj{
-		"web_search":                     "disabled",
-		"features":                       obj{"memories": false},
-		"tool_output_token_limit":        2400,
-		"model_auto_compact_token_limit": 64000,
+		"web_search":                                "disabled",
+		"features":                                  obj{"memories": false},
+		"tool_output_token_limit":                   2400,
+		"model_auto_compact_token_limit_scope":      "total",
+		"model_post_turn_compact_threshold_percent": backend.CompactPercent,
+	}
+	// Keep the native turn-end percentage even if a new CLI has no cached
+	// metadata yet. Never impose a guessed absolute limit on an unknown model.
+	if limit := compactLimit(c.windows(s.Config)[s.Model]); limit > 0 {
+		cfg["model_auto_compact_token_limit"] = limit
+	} else {
+		fmt.Fprintln(os.Stderr, "codex: context size unavailable, using native in-turn limit for", s.Model)
 	}
 	levels := s.Config.Efforts[s.Model]
 	if s.Effort != "" {
@@ -370,6 +378,8 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 		case "item/started":
 			if delta != nil {
 				switch p.Item.Type {
+				case "contextCompaction":
+					delta(backend.CompactStart)
 				case "commandExecution":
 					delta(backend.ToolMark + "🔧 Shell")
 				case "fileChange":
@@ -381,6 +391,9 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 		case "item/completed":
 			if p.Item.Type == "contextCompaction" {
 				compacted = true
+				if delta != nil {
+					delta(backend.CompactEnd)
+				}
 			}
 			if p.Item.Type == "agentMessage" && p.Item.Phase != "commentary" {
 				answer = p.Item.Text
