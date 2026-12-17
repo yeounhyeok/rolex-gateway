@@ -1,0 +1,128 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"rolex/internal/telegram"
+)
+
+// Delivery can only originate from an accepted update, never a historical route.
+type Delivery struct {
+	Seq, Source, Job int64
+	ProgressID       int64
+	Scope            telegram.Scope
+	Command, Body    string
+}
+
+// TakeDelivery persists the attempt before handing it to a transport. On a crash
+// an ambiguous attempt becomes unknown rather than being silently replayed.
+func (s *Store) TakeDelivery() (Delivery, error) {
+	var d Delivery
+	var key string
+	tx, e := s.db.Begin()
+	if e != nil {
+		return d, e
+	}
+	defer tx.Rollback()
+	e = tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,i.cmd,o.body FROM outbox o JOIN inbox i USING(seq) WHERE o.state='pending' ORDER BY o.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &d.Command, &d.Body)
+	if e == sql.ErrNoRows {
+		return takeProgress(tx)
+	}
+	if e != nil {
+		return d, e
+	}
+	if json.Unmarshal([]byte(key), &d.Scope) != nil || d.Scope.Chat == 0 || d.Scope.Key() != key {
+		return d, telegram.Denied
+	}
+	if _, e = tx.Exec(`UPDATE outbox SET state='sending' WHERE seq=? AND state='pending'`, d.Seq); e != nil {
+		return d, e
+	}
+	return d, tx.Commit()
+}
+func (s *Store) CompleteDelivery(d Delivery, id int64, blocked bool) error {
+	state := "unknown"
+	var sent any
+	if blocked {
+		state = "blocked"
+	} else if id > 0 {
+		state = "sent"
+		sent = id
+	}
+	if d.ProgressID > 0 {
+		r, e := s.db.Exec(`UPDATE progress SET state=?,sent_id=? WHERE id=? AND seq=? AND state='sending' AND EXISTS(SELECT 1 FROM inbox WHERE seq=? AND scope=? AND src=? AND job=?)`, state, sent, d.ProgressID, d.Seq, d.Seq, d.Scope.Key(), d.Source, d.Job)
+		if e != nil {
+			return e
+		}
+		if n, e := r.RowsAffected(); e != nil || n != 1 {
+			return Stale
+		}
+		return nil
+	}
+	r, e := s.db.Exec(`UPDATE outbox SET state=?,sent_id=? WHERE seq=? AND state='sending' AND EXISTS(SELECT 1 FROM inbox WHERE seq=? AND scope=? AND src=? AND job=?)`, state, sent, d.Seq, d.Seq, d.Scope.Key(), d.Source, d.Job)
+	if e != nil {
+		return e
+	}
+	n, e := r.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if n != 1 {
+		return Stale
+	}
+	return nil
+}
+
+// Lower priority than all replies. Sample the current running state on pull;
+// do not accumulate missed heartbeats or disclose any execution output.
+func takeProgress(tx *sql.Tx) (Delivery, error) {
+	var d Delivery
+	var key string
+	var minutes int64
+	e := tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,(unixepoch()-c.started)/60 FROM job_clock c JOIN inbox i USING(seq) WHERE i.state='running' AND i.job>0 AND c.due<=unixepoch() ORDER BY c.due,c.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &minutes)
+	if e != nil {
+		return Delivery{}, e
+	}
+	if json.Unmarshal([]byte(key), &d.Scope) != nil || d.Scope.Key() != key || d.Scope.Chat == 0 {
+		return Delivery{}, telegram.Denied
+	}
+	if _, e = tx.Exec(`UPDATE job_clock SET due=unixepoch()+600 WHERE seq=?`, d.Seq); e != nil {
+		return Delivery{}, e
+	}
+	r, e := tx.Exec(`INSERT INTO progress(seq,state) VALUES(?,'sending')`, d.Seq)
+	if e != nil {
+		return Delivery{}, e
+	}
+	d.ProgressID, e = r.LastInsertId()
+	if e != nil {
+		return Delivery{}, e
+	}
+	d.Command = "/progress"
+	d.Body = fmt.Sprintf("작업 #%d · 진행 중 · 시작 후 %d분이 지났습니다.", d.Job, minutes)
+	return d, tx.Commit()
+}
+func (s *Store) Block(t Turn) error {
+	// The native session may already contain a result produced after revocation.
+	// Never resume that generation, even if access is later restored.
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	key := t.Scope.Key()
+	r, e := tx.Exec(`UPDATE inbox SET state='blocked' WHERE seq=? AND state='running' AND scope=? AND job=?`, t.Seq, key, t.Job)
+	if e != nil {
+		return e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	r, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=? AND native=?`, key, t.Job, t.Native)
+	if e != nil {
+		return e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	return tx.Commit()
+}

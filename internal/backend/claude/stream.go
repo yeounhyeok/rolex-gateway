@@ -1,0 +1,240 @@
+// Package claude keeps a single native CLI per active session. No provider tokens or HTTP proxy.
+package claude
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+var uuid = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
+var ErrProtocol = errors.New("unconfirmed Claude turn")
+
+type Result struct {
+	Text  string          `json:"result"`
+	Usage json.RawMessage `json:"usage"`
+}
+type Config struct{ Binary, Home, Dir, Prompt, Model string }
+type Client struct {
+	id                      string
+	cmd                     *exec.Cmd
+	input                   io.WriteCloser
+	output                  io.ReadCloser
+	scan                    *bufio.Scanner
+	once                    sync.Once
+	ownerTools, initialized bool
+	agent                   bool
+}
+
+// ToolMark prefixes a progress line sent through the text callback (private-use rune, never model text).
+const ToolMark = "\uE000"
+
+var agentTools = []string{"Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite"}
+
+func (c Config) Open(id string, resume bool) (*Client, error) {
+	return c.open(id, resume, false)
+}
+func (c Config) open(id string, resume, ownerTools bool) (*Client, error) {
+	return c.start(id, resume, ownerTools, false)
+}
+
+// OpenAgent starts the owner-only full-tool session (shell, files, web). Callers must have
+// verified the exact owner scope; nothing here is reachable from a chat argument.
+func (c Config) OpenAgent(id string, resume bool) (*Client, error) {
+	return c.start(id, resume, false, true)
+}
+func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error) {
+	if !uuid.MatchString(id) || !filepath.IsAbs(c.Binary) || !filepath.IsAbs(c.Dir) || !filepath.IsAbs(c.Home) || strings.TrimSpace(c.Prompt) == "" || utf8.RuneCountInString(c.Prompt) > 2000 || c.Model == "" {
+		return nil, errors.New("invalid Claude profile")
+	}
+	mode := "--session-id"
+	if resume {
+		mode = "--resume"
+	}
+	limit, tools := "1", ""
+	if ownerTools {
+		limit, tools = "4", "Read,TodoWrite"
+	}
+	args := []string{"-p", "--max-turns", limit, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", tools, "--strict-mcp-config", "--disable-slash-commands", "--append-system-prompt", c.Prompt, "--model", c.Model, mode, id}
+	if agent {
+		args = []string{"-p", "--max-turns", "60", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", strings.Join(agentTools, ","), "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "bypassPermissions", "--append-system-prompt", c.Prompt, "--model", c.Model, mode, id}
+	}
+	cmd := exec.Command(c.Binary, args...)
+	cmd.Dir = c.Dir
+	cmd.Env = c.env()
+	if agent {
+		// Real home for ssh and CLIs; the signed-in account stays in its own config directory.
+		real := filepath.Dir(filepath.Dir(filepath.Dir(c.Home)))
+		cmd.Env = []string{"HOME=" + real, "CLAUDE_CONFIG_DIR=" + filepath.Join(c.Home, ".claude"), "PATH=/usr/local/bin:/usr/bin:/bin:" + filepath.Join(real, ".local/bin"), "LANG=C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
+	}
+	if ownerTools {
+		cmd.Args = append(cmd.Args, "--permission-mode", "dontAsk", "--allowedTools", "TodoWrite", "--disallowedTools", "mcp__*", "--settings", `{"permissions":{"deny":["Read(~/.claude/**)","Read(~/.claude.json)","Read(**/.env*)","Read(**/.git/**)","Read(**/.claude/**)"]}}`)
+		cmd.Env = append(cmd.Env, "CLAUDE_CODE_ENABLE_TASKS=0")
+	}
+	cmd.WaitDelay = time.Second
+	in, e := cmd.StdinPipe()
+	if e != nil {
+		return nil, e
+	}
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		in.Close()
+		return nil, e
+	}
+	if e = cmd.Start(); e != nil {
+		in.Close()
+		out.Close()
+		return nil, e
+	}
+	s := bufio.NewScanner(out)
+	s.Buffer(make([]byte, 8192), 4<<20)
+	return &Client{ownerTools: ownerTools, agent: agent, id: id, cmd: cmd, input: in, output: out, scan: s}, nil
+}
+func (c *Client) Close() {
+	c.once.Do(func() {
+		// EOF lets a successfully completed CLI flush its session on normal shutdown.
+		// Cancellation still kills in Send; never wait indefinitely for an idle child.
+		_ = c.input.Close()
+		timer := time.AfterFunc(1500*time.Millisecond, func() { _ = c.cmd.Process.Kill(); _ = c.output.Close() })
+		defer timer.Stop()
+		for c.scan.Scan() {
+		}
+		_ = c.cmd.Wait()
+	})
+}
+
+type event struct {
+	Result
+	Type, Subtype string
+	ID            string            `json:"session_id"`
+	Failed        *bool             `json:"is_error"`
+	Tools         []string          `json:"tools"`
+	Servers       []json.RawMessage `json:"mcp_servers"`
+	Parent        string            `json:"parent_tool_use_id"`
+	Event         struct{ Delta struct{ Type, Text string } }
+	Message       struct {
+		Content []struct {
+			Type, Name string
+			Input      map[string]any
+		}
+	}
+}
+
+func clip(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// describe renders one tool call as a short, secret-free progress line.
+func describe(name string, in map[string]any) string {
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := in[k].(string); ok && v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	return "🔧 " + name + ": " + clip(pick("command", "file_path", "pattern", "url", "query", "description"), 110)
+}
+
+func validAgentTools(tools []string) bool {
+	if len(tools) == 0 {
+		return false
+	}
+	ok := map[string]bool{}
+	for _, t := range agentTools {
+		ok[t] = true
+	}
+	seen := map[string]bool{}
+	for _, t := range tools {
+		if !ok[t] || seen[t] {
+			return false
+		}
+		seen[t] = true
+	}
+	return true
+}
+func validTools(enabled bool, tools []string) bool {
+	if !enabled {
+		return len(tools) == 0
+	}
+	seen := map[string]bool{}
+	for _, tool := range tools {
+		if seen[tool] || (tool != "Read" && tool != "TodoWrite") {
+			return false
+		}
+		seen[tool] = true
+	}
+	return seen["Read"] && seen["TodoWrite"]
+}
+
+// Send has one owner. Kill the dedicated CLI on interruption; never replay the prompt.
+func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Result, error) {
+	var zero Result
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.cmd.Process.Kill(); _ = c.output.Close() })
+	defer stop()
+	msg := map[string]any{"type": "user", "session_id": c.id, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": text}}
+	if e := json.NewEncoder(c.input).Encode(msg); e != nil {
+		return zero, e
+	}
+	for c.scan.Scan() {
+		var v event
+		if json.Unmarshal(c.scan.Bytes(), &v) != nil {
+			return zero, ErrProtocol
+		}
+		if v.Parent != "" {
+			continue
+		}
+		if v.ID != "" && v.ID != c.id {
+			return zero, ErrProtocol
+		}
+		switch v.Type {
+		case "system":
+			if v.Subtype == "init" {
+				if c.agent && !validAgentTools(v.Tools) || !c.agent && !validTools(c.ownerTools, v.Tools) || len(v.Servers) != 0 || (c.ownerTools && v.ID != c.id) {
+					return zero, ErrProtocol
+				}
+				c.initialized = true
+			}
+		case "stream_event":
+			if v.Event.Delta.Type == "text_delta" && delta != nil && v.ID == c.id {
+				delta(v.Event.Delta.Text)
+			}
+		case "assistant":
+			if c.agent && delta != nil && v.ID == c.id {
+				for _, b := range v.Message.Content {
+					if b.Type == "tool_use" {
+						delta(ToolMark + describe(b.Name, b.Input))
+					}
+				}
+			}
+		case "control_request":
+			return zero, ErrProtocol
+		case "result":
+			if (c.ownerTools && !c.initialized) || v.ID != c.id || v.Failed == nil || *v.Failed || v.Subtype != "success" || strings.TrimSpace(v.Text) == "" {
+				return zero, ErrProtocol
+			}
+			return v.Result, ctx.Err()
+		}
+	}
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
+	return zero, ErrProtocol
+}

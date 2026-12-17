@@ -1,0 +1,269 @@
+// Package gateway connects authenticated updates, durable turns and native sessions.
+package gateway
+
+import (
+	"context"
+	"errors"
+	"rolex/internal/backend/claude"
+	"rolex/internal/session"
+	"rolex/internal/store"
+	"rolex/internal/telegram"
+	"sync"
+	"time"
+)
+
+type lane struct {
+	scope telegram.Scope
+	job   int64
+}
+type run struct {
+	seq    int64
+	cancel context.CancelFunc
+}
+type Factory func(store.Turn) (session.Stream, error)
+type Sender func(context.Context, store.Delivery) (int64, error)
+type Engine struct {
+	history    *privateHistory
+	local      *LocalTools
+	db         *store.Store
+	policy     func() telegram.Policy // immutable snapshots
+	open       Factory
+	pool       *session.Pool
+	mu         sync.Mutex
+	active     map[lane]run
+	delivering sync.Mutex
+	prepare    func(*store.Turn) error
+	admit      func(telegram.Scope) bool
+	mmu        sync.Mutex
+	model      string
+	saveModel  func(string)
+	live       map[int64]*Live // nil unless the agent engine enables streaming
+}
+
+func New(db *store.Store, p func() telegram.Policy, open Factory) *Engine {
+	return &Engine{db: db, policy: p, open: open, pool: session.New(), active: make(map[lane]run)}
+}
+func Claude(resolve func(telegram.Scope) (claude.Config, bool)) Factory {
+	return func(t store.Turn) (session.Stream, error) {
+		cfg, ok := resolve(t.Scope)
+		if !ok {
+			return nil, telegram.Denied
+		}
+		return cfg.Open(t.Native, t.Resume)
+	}
+}
+
+// Serialize claim + registration against stop, but never hold this lock over CLI IO.
+func (g *Engine) Ingest(u telegram.Update) (store.Action, error) {
+	return g.ingest(u, false)
+}
+
+// Consume is the durable polling boundary. A transient policy outage must
+// return an invalid policy, never a permissive fallback or an empty grant.
+func (g *Engine) Consume(u telegram.Update) (store.Action, error) { return g.ingest(u, true) }
+func (g *Engine) ingest(u telegram.Update, polling bool) (store.Action, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.policy()
+	if polling && (p.Bot == "" || p.BotID <= 0 || len(p.Chats) == 0 || u.Message == nil || u.ID < 0) {
+		return store.Action{}, errors.New("poll policy or update unavailable")
+	}
+	a, e := g.accept(p, u)
+	if polling && errors.Is(e, telegram.Denied) {
+		return g.db.Ignore(p.Bot, u.ID)
+	}
+	return a, e
+}
+func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, error) {
+	in, e := p.Admit(u)
+	if e != nil {
+		return store.Action{}, e
+	}
+	if g.admit != nil && !g.admit(in.Scope) {
+		return store.Action{}, telegram.Denied
+	}
+	if in.Command == "/skill" && g.prepare == nil {
+		return store.Action{}, telegram.Denied
+	}
+	if in.Command == "/history" {
+		return g.queueHistory(in)
+	}
+	if in.Command == "/model" {
+		g.modelReply(&in)
+	}
+	if in.Command == "/stop" && in.Text == "" && g.history != nil && in.Scope == g.history.reader.Owner {
+		clear(g.history.pending)
+	}
+	switch in.Command {
+	case "/tool", "/approve", "/deny":
+		if !g.localAllows(in.Scope) || (in.Command == "/tool" && !localOp(in.Text)) {
+			return store.Action{}, telegram.Denied
+		}
+	}
+	a, e := g.db.Accept(in)
+	if e == nil && a.Stop {
+		if old, ok := g.active[lane{in.Scope, a.Job}]; ok && old.seq < a.Seq {
+			old.cancel()
+		}
+	}
+	if e == nil {
+		if in.Command == "/stop" && in.Text == "" {
+			g.closeQueued(in.Scope)
+		}
+		g.noteQueued(in, a)
+	}
+	return a, e
+}
+
+// Work processes one ready item. Run up to two workers. sql.ErrNoRows means idle.
+func (g *Engine) Work(parent context.Context) error { return g.WorkLane(parent, store.Any) }
+func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
+	g.mu.Lock()
+	if e := parent.Err(); e != nil {
+		g.mu.Unlock()
+		return e
+	}
+	t, e := g.db.ClaimLane(g.policy(), laneType)
+	if e != nil || t.Native == "" && t.Command != "/approve" {
+		g.mu.Unlock()
+		return e
+	}
+	k := lane{t.Scope, t.Job}
+	limit := 10 * time.Minute
+	if t.Job > 0 {
+		limit = 6 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
+	g.active[k] = run{t.Seq, cancel}
+	g.mu.Unlock()
+	defer func() {
+		cancel()
+		g.mu.Lock()
+		if g.active[k].seq == t.Seq {
+			delete(g.active, k)
+		}
+		g.mu.Unlock()
+	}()
+	if t.Command == "/approve" {
+		return g.runLocal(ctx, t)
+	}
+	priv := t.Job > 0 || t.Command != ""
+	accountUnavailable := func() error {
+		g.pool.Discard(t.Native)
+		e := g.db.AccountUnavailable(t)
+		if errors.Is(e, store.Stale) && ctx.Err() != nil {
+			return nil
+		}
+		return e
+	}
+	if g.prepare == nil && t.Command == "/skill" {
+		return g.db.Reject(t)
+	}
+	if g.prepare != nil {
+		if err := g.prepare(&t); err != nil {
+			if errors.Is(err, claude.ErrAccount) && g.policy().Allows(t.Scope, priv) {
+				return accountUnavailable()
+			}
+			if errors.Is(err, telegram.Denied) && g.policy().Allows(t.Scope, priv) {
+				return g.db.Reject(t)
+			}
+			g.pool.Discard(t.Native)
+			if e = g.db.Block(t); e != nil {
+				return e
+			}
+			return err
+		}
+	}
+	var delta func(string)
+	if t.Job == 0 && t.Command == "" {
+		for _, m := range t.Merged {
+			g.closeLive(m, "↪ 다음 답변에 함께 반영했습니다.")
+		}
+		if lv := g.startLive(t.Seq, t.Source, t.Scope); lv != nil {
+			delta = lv.add
+			defer func() {
+				if ctx.Err() != nil {
+					lv.close("⛔ 중단되었습니다.")
+				}
+				lv.finish()
+			}()
+		}
+	}
+	result, err := g.pool.Turn(ctx, t.Native, func() (session.Stream, error) {
+		if !g.policy().Allows(t.Scope, priv) {
+			return nil, telegram.Denied
+		}
+		return g.open(t)
+	}, t.Text, delta, func() error {
+		if !g.policy().Allows(t.Scope, priv) {
+			return telegram.Denied
+		}
+		return ctx.Err()
+	})
+	if !g.policy().Allows(t.Scope, priv) || errors.Is(err, telegram.Denied) {
+		g.pool.Discard(t.Native)
+		e = g.db.Block(t)
+		if errors.Is(e, store.Stale) && ctx.Err() != nil {
+			return nil
+		}
+		return e
+	}
+	if errors.Is(err, claude.ErrAccount) {
+		return accountUnavailable()
+	}
+	confirmed := err == nil && ctx.Err() == nil
+	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
+	if e != nil || !confirmed {
+		g.pool.Discard(t.Native)
+	}
+	if errors.Is(e, store.Stale) && ctx.Err() != nil {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	return err
+}
+
+// Deliver uses only the persisted origin. Do not retry ambiguous sends.
+func (g *Engine) Deliver(ctx context.Context, send Sender) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	if !g.delivering.TryLock() {
+		return errors.New("delivery busy")
+	}
+	defer g.delivering.Unlock()
+	d, e := g.db.TakeDelivery()
+	if e != nil {
+		return e
+	}
+	if d.Command == "/history" && !g.renderHistory(ctx, &d) {
+		return g.db.CompleteDelivery(d, 0, true)
+	}
+	if ((d.Command == "/tool" || d.Command == "/approve" || d.Command == "/deny") && !g.localAllows(d.Scope)) || (g.admit != nil && !g.admit(d.Scope)) || !g.policy().Allows(d.Scope, d.Job > 0 || d.Command != "") {
+		return g.db.CompleteDelivery(d, 0, true)
+	}
+	id, err := send(ctx, d)
+	if err != nil || id <= 0 {
+		id = 0
+		if err == nil {
+			err = errors.New("missing message id")
+		}
+	}
+	if e = g.db.CompleteDelivery(d, id, false); e != nil {
+		return e
+	}
+	return err
+}
+func (g *Engine) Close() {
+	g.mu.Lock()
+	for _, a := range g.active {
+		a.cancel()
+	}
+	g.mu.Unlock()
+	g.pool.Close()
+	if g.local != nil {
+		g.local.root.Close()
+	}
+}

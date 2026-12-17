@@ -1,0 +1,92 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"rolex/internal/backend/claude"
+	"rolex/internal/continuity"
+	"rolex/internal/session"
+	"rolex/internal/store"
+	"rolex/internal/telegram"
+)
+
+// Quota is optional, trusted local telemetry only. No reading of OAuth tokens.
+type Quota func(claude.Identity) (percent int, known bool)
+
+func NewDual(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
+	return NewDualScoped(db, policy, profile, pair, model, quota, false)
+}
+
+// Only the exact owner DM can opt into checklist and restricted input reads.
+func NewDualScoped(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota, ownerTools bool) (*Engine, error) {
+	return newDual(db, policy, profile, pair, model, quota, func(t store.Turn, prompt string) (session.Stream, error) {
+		tools := ownerTools && t.Scope == profile.Owner && policy().Allows(t.Scope, true)
+		return pair.OpenScoped(context.Background(), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, model, prompt, t.Native, t.Resume, tools)
+	})
+}
+
+// NewDualAgent gives the exact owner (DM and owner-only forum topics, privileged policy) the full
+// native tool set with streamed progress. Everything else is denied by the policy snapshot.
+func NewDualAgent(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota) (*Engine, error) {
+	var self *Engine
+	g, e := newDual(db, policy, profile, pair, model, quota, func(t store.Turn, prompt string) (session.Stream, error) {
+		if t.Scope.Sender != profile.Owner.Sender || !policy().Allows(t.Scope, true) {
+			return nil, telegram.Denied
+		}
+		m := model
+		if self != nil {
+			m = self.Model()
+		}
+		return pair.OpenAgent(context.Background(), claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, m, prompt, t.Native, t.Resume)
+	})
+	if e == nil {
+		self = g
+		g.model = model
+		g.live = map[int64]*Live{}
+	}
+	return g, e
+}
+func newDual(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota, open func(store.Turn, string) (session.Stream, error)) (*Engine, error) {
+	if model == "" || profile.Owner.Sender <= 0 || profile.Owner.Kind != "dm" || profile.Owner.Chat != profile.Owner.Sender || !pair.Valid() {
+		return nil, claude.ErrAccount
+	}
+	g := New(db, policy, func(t store.Turn) (session.Stream, error) {
+		prompt, ok := profile.Prompt(t.Scope)
+		if !ok {
+			return nil, telegram.Denied
+		}
+		return open(t, prompt)
+	})
+	g.admit = func(s telegram.Scope) bool {
+		_, ok := profile.Prompt(s)
+		return ok && s.Bot == profile.Owner.Bot && s.Sender == profile.Owner.Sender
+	}
+	g.attach(profile)
+	g.dual(profile.Owner, pair.IDs, quota)
+	return g, nil
+}
+func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota) {
+	prepare := g.prepare
+	g.prepare = func(t *store.Turn) error {
+		if t.Scope.Sender != owner.Sender || t.Scope.Bot != owner.Bot {
+			return telegram.Denied
+		}
+		if prepare != nil {
+			if e := prepare(t); e != nil {
+				return e
+			}
+		}
+		var choices [2]store.Candidate
+		for i, id := range ids {
+			choices[i] = store.Candidate{Slot: id.Name, Hash: id.Fingerprint}
+			if !t.Resume && quota != nil {
+				choices[i].Percent, choices[i].Known = quota(id)
+			}
+		}
+		e := g.db.Pin(t, choices)
+		if errors.Is(e, store.NoAccount) {
+			return claude.ErrAccount
+		}
+		return e
+	}
+}

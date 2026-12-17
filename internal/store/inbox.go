@@ -1,0 +1,427 @@
+// Package store keeps gateway state separate from the legacy read-only database.
+package store
+
+import (
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+	"net/url"
+	"os"
+	"path/filepath"
+	"rolex/internal/telegram"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+//go:embed schema.sql
+var schema string
+var Stale = errors.New("no matching active turn")
+
+type Store struct {
+	db   *sql.DB
+	lock *os.File
+}
+type Action struct {
+	Seq, Job                 int64
+	Duplicate, Stop, Ignored bool
+	Queued                   bool // plain chat text waiting for its turn
+}
+type Turn struct {
+	Seq, Job, Source      int64
+	Scope                 telegram.Scope
+	Text, Native, Command string
+	Slot, IdentityHash    string
+	Supplied              map[string]string
+	Resume                bool
+	Merged                []int64 // queued chat messages folded into this turn
+}
+
+func Open(dir string) (*Store, error) {
+	if !filepath.IsAbs(dir) {
+		return nil, errors.New("absolute state directory required")
+	}
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return nil, e
+	}
+	info, e := os.Lstat(dir)
+	if e != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("private state directory required")
+	}
+	f, e := os.OpenFile(filepath.Join(dir, "gateway.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return nil, e
+	}
+	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		f.Close()
+		return nil, e
+	}
+	path := filepath.Join(dir, "rolex.db")
+	if i, err := os.Lstat(path); err == nil && !i.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("invalid state file")
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)&_pragma=synchronous(FULL)"}
+	db, e := sql.Open("sqlite", u.String())
+	if e != nil {
+		f.Close()
+		return nil, e
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db, f}
+	_, e = db.Exec("PRAGMA journal_mode=WAL;\n" + schema + `BEGIN IMMEDIATE;
+ UPDATE inbox SET state='expired' WHERE (cmd='/tool' AND state='proposed') OR (cmd='/approve' AND state='queued');
+ INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,'작업 도중 중단되어 결과를 확인할 수 없습니다. 다시 실행하지 않았습니다.' FROM inbox WHERE cmd='/approve' AND state='running';
+ UPDATE outbox SET state='blocked' WHERE state='pending' AND seq IN (SELECT seq FROM inbox WHERE cmd='/tool' AND state='expired');
+ UPDATE scheduled_runs SET state='unknown' WHERE state='running';
+ INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,printf('#%d · 실행기가 중단되어 결과를 확인할 수 없습니다. 중복 실행을 막기 위해 멈췄습니다.',job) FROM inbox WHERE job>0 AND state='running';
+ DELETE FROM bindings WHERE (scope,job) IN (SELECT scope,job FROM inbox WHERE state='running' AND cmd<>'/approve');
+ UPDATE inbox SET state='unknown' WHERE state='running'; UPDATE outbox SET state='unknown' WHERE state='sending';UPDATE progress SET state='unknown' WHERE state='sending';COMMIT;`)
+	if e != nil {
+		s.Close()
+		return nil, e
+	}
+	return s, nil
+}
+func (s *Store) Close() { s.db.Close(); s.lock.Close() }
+func answer(tx *sql.Tx, seq int64, body string) error {
+	_, e := tx.Exec(`INSERT INTO outbox(seq,body) VALUES(?,?)`, seq, body)
+	return e
+}
+func (s *Store) Accept(in telegram.Input) (Action, error) {
+	var a Action
+	key := in.Scope.Key()
+	tx, e := s.db.Begin()
+	if e != nil {
+		return a, e
+	}
+	defer tx.Rollback()
+	r, e := tx.Exec(`INSERT INTO inbox(bot,uid,scope,cmd,body,src,state) VALUES(?,?,?,?,?,?,'queued') ON CONFLICT(bot,uid) DO NOTHING`, in.Scope.Bot, in.UpdateID, key, in.Command, in.Text, in.MessageID)
+	if e != nil {
+		return a, e
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return Action{Duplicate: true}, nil
+	}
+	a.Seq, e = r.LastInsertId()
+	if e != nil {
+		return a, e
+	}
+	state := "queued"
+	reply := ""
+	switch in.Command {
+	case "/history":
+		// A ticket only. Never persist the search term or the returned text.
+		if in.Scope.Kind != "dm" || in.Text != "" || in.ReplyID != 0 {
+			return a, telegram.Denied
+		}
+		state = "done"
+		reply = "조회 요청이 만료되었습니다."
+	case "/continue":
+		id, body, ok := telegram.Continuation(in.Text)
+		if !ok || in.ReplyID != 0 {
+			return a, telegram.Denied
+		}
+		// Do not reveal whether a number belongs to a different sender/topic.
+		var allowed bool
+		e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM inbox i JOIN outbox o USING(seq)
+            JOIN bindings b ON b.scope=i.scope AND b.job=i.job
+            WHERE i.scope=? AND i.job=? AND i.state='done' AND o.state='sent' AND b.opened=1
+            AND i.seq=(SELECT max(seq) FROM inbox WHERE scope=? AND job=? AND cmd IN ('','/job','/continue')))`, key, id, key, id).Scan(&allowed)
+		if e != nil {
+			return a, e
+		}
+		if !allowed {
+			state = "rejected"
+			reply = cannotResume
+		} else {
+			a.Job = id
+			if _, e = tx.Exec(`UPDATE inbox SET body=? WHERE seq=?`, body, a.Seq); e != nil {
+				return a, e
+			}
+		}
+	case "/tool":
+		state = "proposed"
+		reply = "개인 작업 공간에서 다음 작업을 한 번 실행합니다. 5분 이내에 이 메시지에 /approve 또는 /deny 로 답장해 주세요.\n" + in.Text
+	case "/approve", "/deny":
+		var id int64
+		var request string
+		e = tx.QueryRow(`SELECT i.seq,i.body FROM inbox i JOIN outbox o USING(seq) WHERE i.scope=? AND i.cmd='/tool' AND i.state='proposed' AND i.created BETWEEN unixepoch()-300 AND unixepoch() AND o.state='sent' AND o.sent_id=?`, key, in.ReplyID).Scan(&id, &request)
+		if errors.Is(e, sql.ErrNoRows) {
+			state = "rejected"
+			reply = "만료되었거나 확인할 수 없는 요청입니다."
+		} else if e != nil {
+			return a, e
+		} else {
+			if _, e = tx.Exec(`UPDATE inbox SET state='closed' WHERE seq=?`, id); e != nil {
+				return a, e
+			}
+			if in.Command == "/deny" {
+				state = "done"
+				reply = "실행하지 않았습니다."
+			} else {
+				if _, e = tx.Exec(`UPDATE inbox SET body=?,created=(SELECT created FROM inbox WHERE seq=?) WHERE seq=?`, request, id, a.Seq); e != nil {
+					return a, e
+				}
+			}
+		}
+	case "/job":
+		a.Job = a.Seq
+	case "":
+		if in.ReplyID != 0 {
+			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state='sent' UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')`, key, in.ReplyID).Scan(&a.Job)
+			if errors.Is(e, sql.ErrNoRows) {
+				state = "rejected"
+				reply = "이 대화에서 확인할 수 없는 답장입니다."
+			} else if e != nil {
+				return a, e
+			}
+		}
+		if in.Interrupt && a.Job == 0 && state == "queued" {
+			// /now: the running chat turn is cancelled; its native session survives once it has opened.
+			r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE scope=? AND job=0 AND cmd='' AND state='running' AND seq<?`, key, a.Seq)
+			if e != nil {
+				return a, e
+			}
+			n, _ := r.RowsAffected()
+			a.Stop = n > 0
+			if a.Stop {
+				if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0 AND opened=0`, key); e != nil {
+					return a, e
+				}
+			}
+		}
+		a.Queued = state == "queued"
+	case "/jobs", "/status":
+		reply, e = jobStatus(tx, key, in.Text)
+		if e != nil {
+			return a, e
+		}
+		state = "done"
+	case "/receipt":
+		id, err := strconv.ParseInt(in.Text, 10, 64)
+		if err != nil || id < 1 {
+			return a, telegram.Denied
+		}
+		e = tx.QueryRow(`SELECT summary FROM receipts WHERE scope=? AND job=?`, key, id).Scan(&reply)
+		if errors.Is(e, sql.ErrNoRows) {
+			reply = "조회 가능한 작업 결과가 없습니다."
+		} else if e != nil {
+			return a, e
+		}
+		state = "done"
+	case "/model": // the engine computed the answer
+		reply, state = in.Reply, "done"
+		if reply == "" {
+			return a, telegram.Denied
+		}
+	case "/skill", "/new": // processed in order on the conversation lane
+	case "/stop":
+		if in.Text == "" {
+			if _, e = tx.Exec(`UPDATE inbox SET state='closed' WHERE scope=? AND cmd='/tool' AND state='proposed'`, key); e != nil {
+				return a, e
+			}
+			if _, e = tx.Exec(`UPDATE outbox SET state='blocked' WHERE state='pending' AND seq IN (SELECT seq FROM inbox WHERE scope=? AND cmd='/tool' AND state='closed')`, key); e != nil {
+				return a, e
+			}
+		}
+		if in.Text != "" {
+			a.Job, e = strconv.ParseInt(in.Text, 10, 64)
+			if e != nil || a.Job < 1 {
+				return a, telegram.Denied
+			}
+		}
+		r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE scope=? AND job=? AND seq<? AND state IN ('queued','running')`, key, a.Job, a.Seq)
+		if e != nil {
+			return a, e
+		}
+		n, _ := r.RowsAffected()
+		a.Stop = n > 0
+		state = "done"
+		reply = "중단할 요청이 없습니다."
+		if a.Stop {
+			if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=?`, key, a.Job); e != nil {
+				return a, e
+			}
+			reply = "중단을 요청했습니다. 이미 실행된 변경을 되돌리지는 않습니다."
+		}
+	default:
+		return a, telegram.Denied
+	}
+	if _, e = tx.Exec(`UPDATE inbox SET job=?,state=? WHERE seq=?`, a.Job, state, a.Seq); e != nil {
+		return a, e
+	}
+	if reply != "" {
+		if e = answer(tx, a.Seq, reply); e != nil {
+			return a, e
+		}
+	}
+	return a, tx.Commit()
+}
+func (s *Store) Claim(policy telegram.Policy) (Turn, error) { return s.ClaimLane(policy, Any) }
+
+type Lane int
+
+const (
+	Any Lane = iota
+	Chat
+	Jobs
+)
+
+func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
+	if lane < Any || lane > Jobs {
+		return Turn{}, telegram.Denied
+	}
+	var t Turn
+	var k, cmd string
+	tx, e := s.db.Begin()
+	if e != nil {
+		return t, e
+	}
+	defer tx.Rollback()
+	e = tx.QueryRow(`SELECT seq,scope,job,body,cmd,src FROM inbox q WHERE state='queued' AND (?=0 OR (?=1 AND job=0) OR (?=2 AND job>0)) AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.scope=q.scope AND r.job=q.job AND r.state='running') ORDER BY seq LIMIT 1`, lane, lane, lane).Scan(&t.Seq, &k, &t.Job, &t.Text, &cmd, &t.Source)
+	if e != nil {
+		return t, e
+	}
+	if e = json.Unmarshal([]byte(k), &t.Scope); e != nil || t.Scope.Key() != k {
+		return t, telegram.Denied
+	}
+	t.Command = cmd
+	if !policy.Allows(t.Scope, cmd != "" || t.Job > 0) {
+		if _, e = tx.Exec(`UPDATE inbox SET state='blocked' WHERE seq=?`, t.Seq); e != nil {
+			return t, e
+		}
+		return Turn{}, tx.Commit()
+	}
+	if cmd == "/approve" {
+		if _, e = tx.Exec(`UPDATE inbox SET state='running' WHERE seq=?`, t.Seq); e != nil {
+			return t, e
+		}
+		return t, tx.Commit()
+	}
+	if cmd == "/new" {
+		if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0`, k); e != nil {
+			return t, e
+		}
+		if _, e = tx.Exec(`UPDATE inbox SET state='done' WHERE seq=?`, t.Seq); e != nil {
+			return t, e
+		}
+		if e = answer(tx, t.Seq, "일반 대화를 새로 시작합니다. 기존 작업은 유지됩니다."); e != nil {
+			return t, e
+		}
+		return t, tx.Commit()
+	}
+	if cmd == "" && t.Job == 0 {
+		// Messages typed while the previous answer was running become one turn, in order.
+		rows, qe := tx.Query(`SELECT seq,cmd,body FROM inbox WHERE scope=? AND job=0 AND state='queued' AND seq>? ORDER BY seq LIMIT 9`, k, t.Seq)
+		if qe != nil {
+			return t, qe
+		}
+		var more []int64
+		for rows.Next() {
+			var seq int64
+			var c, b string
+			if e = rows.Scan(&seq, &c, &b); e != nil {
+				rows.Close()
+				return t, e
+			}
+			if c != "" || len(more) >= 8 || len(t.Text)+len(b) > 12000 {
+				break
+			}
+			more = append(more, seq)
+			t.Text += "\n\n" + b
+		}
+		rows.Close()
+		for _, seq := range more {
+			if _, e = tx.Exec(`UPDATE inbox SET state='merged' WHERE seq=?`, seq); e != nil {
+				return t, e
+			}
+		}
+		t.Merged = more
+	}
+	if t.Job > 0 && cmd != "/job" {
+		// A follow-up must never turn into a new execution after a failure,
+		// cancellation, crash, or revocation removed its previous generation.
+		var ready bool
+		e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM bindings WHERE scope=? AND job=? AND opened=1)`, k, t.Job).Scan(&ready)
+		if e != nil {
+			return Turn{}, e
+		}
+		if !ready {
+			if _, e = tx.Exec(`UPDATE inbox SET state='rejected' WHERE seq=?`, t.Seq); e != nil {
+				return Turn{}, e
+			}
+			if e = answer(tx, t.Seq, cannotResume); e != nil {
+				return Turn{}, e
+			}
+			return Turn{}, tx.Commit()
+		}
+	} else if _, e = tx.Exec(`INSERT INTO bindings(scope,job,native) VALUES(?,?,?) ON CONFLICT(scope,job) DO NOTHING`, k, t.Job, uuid.NewString()); e != nil {
+		return t, e
+	}
+	if e = tx.QueryRow(`SELECT native,opened FROM bindings WHERE scope=? AND job=?`, k, t.Job).Scan(&t.Native, &t.Resume); e != nil {
+		return t, e
+	}
+	if _, e = tx.Exec(`UPDATE inbox SET state='running' WHERE seq=?`, t.Seq); e != nil {
+		return t, e
+	}
+	return t, tx.Commit()
+}
+func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) error {
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	key := t.Scope.Key()
+	state := "done"
+	if !ok {
+		state = "unknown"
+		text = "실행 결과를 확인하지 못해 자동으로 다시 실행하지 않았습니다."
+	}
+	r, e := tx.Exec(`UPDATE inbox SET state=? WHERE seq=? AND scope=? AND job=? AND state='running' AND EXISTS(SELECT 1 FROM bindings WHERE scope=? AND job=? AND native=?)`, state, t.Seq, key, t.Job, key, t.Job, t.Native)
+	if e != nil {
+		return e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	if ok {
+		for name, digest := range t.Supplied {
+			if _, e = tx.Exec(`INSERT INTO supplied(native,name,digest) VALUES(?,?,?) ON CONFLICT(native,name) DO UPDATE SET digest=excluded.digest`, t.Native, name, digest); e != nil {
+				return e
+			}
+		}
+		_, e = tx.Exec(`UPDATE bindings SET opened=1 WHERE native=?`, t.Native)
+	} else {
+		_, e = tx.Exec(`DELETE FROM bindings WHERE native=?`, t.Native)
+	}
+	if e != nil {
+		return e
+	}
+	if t.Job > 0 {
+		prefix := fmt.Sprintf("#%d %s · ", t.Job, state)
+		line, _, _ := strings.Cut(text, "\n")
+		brief := []rune(prefix + line)
+		if len(brief) > 800 {
+			brief = append(brief[:799], '…')
+		}
+		if _, e = tx.Exec(`INSERT OR REPLACE INTO receipts VALUES(?,?,?)`, key, t.Job, string(brief)); e != nil {
+			return e
+		}
+		text = prefix + text
+	}
+	if len(stats) > 0 && json.Valid(stats) {
+		if _, e = tx.Exec(`INSERT INTO usage VALUES(?,?)`, t.Seq, string(stats)); e != nil {
+			return e
+		}
+	}
+	if e = answer(tx, t.Seq, text); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
