@@ -18,6 +18,7 @@ import (
 // comes from a Telegram message. Only matched lines reach the native process.
 type Library struct {
 	Hermes, Repo, Vault string
+	Notes               *Notebook
 	mu                  sync.Mutex
 	refreshed           time.Time
 	docs                []document
@@ -82,7 +83,12 @@ func linesOf(body string) []string {
 	}
 	return lines
 }
-func (l *Library) Warm() { l.load() }
+func (l *Library) Warm() {
+	l.load()
+	if l.Notes != nil {
+		l.Notes.catalog()
+	}
+}
 func (l *Library) load() []document {
 	l.mu.Lock()
 	defer l.mu.Unlock()
