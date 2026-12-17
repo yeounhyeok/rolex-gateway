@@ -141,3 +141,114 @@ except SystemExit as e:
 		})
 	}
 }
+
+func TestLocalCompletionPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		mode                     string
+		step, code               int
+		notify, queued, recovery bool
+		want                     string
+	}{
+		{"steps", 3, 0, true, false, false, "3회 실행"},
+		{"until", 2, 0, true, false, false, "2회 실행"},
+		{"steps", 3, 0, false, true, false, "3/3회"},
+		{"steps", 2, 75, true, true, true, "실패 원인"},
+		{"until", 3, 75, true, true, false, "확인 횟수를 소진"},
+		{"until", 1, 2, true, true, true, "실패 원인"},
+	} {
+		t.Run(tc.mode+tc.want, func(t *testing.T) {
+			db, e := Open(t.TempDir() + "/db")
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer db.Close()
+			scope := telegram.Scope{Bot: "test_bot", Kind: "topic", Chat: -20, Sender: 42, Thread: 7, Profile: "group", Workspace: "test", Access: "chat"}
+			_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
+    VALUES(1,'test_bot',1,?,0,'','launch',101,'done'),(2,'test_bot',-2,?,2,'/job','private handoff',101,'background');
+    `, scope.Key(), scope.Key())
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, e = db.db.Exec("INSERT INTO background(seq,parent,anchor,token,result) VALUES(2,1,1,'child',?)", tc.code)
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, e = db.db.Exec("INSERT INTO background_policy(seq,mode,step,attempts,delay,notify) VALUES(2,?,?,3,1,?)", tc.mode, tc.step, tc.notify)
+			if e != nil {
+				t.Fatal(e)
+			}
+			for range 2 {
+				if e = db.CloseBackground(Background{Seq: 2, Token: "child"}); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if tc.queued {
+				pol := telegram.Policy{Bot: "test_bot", BotID: 11, Chats: map[int64]telegram.Rule{-20: {Profile: "group", Workspace: "test", Access: "chat", Users: map[int64]bool{42: true}, Admins: map[int64]bool{42: true}, Free: true}}}
+				turn, e := db.Claim(pol)
+				if e != nil || !turn.Followup || turn.Recovery != tc.recovery || !strings.Contains(turn.Text, tc.want) {
+					t.Fatal(turn, e)
+				}
+			} else {
+				d, e := db.TakeDelivery()
+				if e != nil || !strings.Contains(d.Body, tc.want) || strings.Contains(d.Body, "private") || d.Scope != scope || d.Source != 101 {
+					t.Fatal(e, d)
+				}
+				var n int
+				if err := db.db.QueryRow("SELECT count(*) FROM inbox WHERE seq=2 AND state='done' AND NOT EXISTS(SELECT 1 FROM turn_account)").Scan(&n); err != nil || n != 1 {
+					t.Fatal(n, err)
+				}
+			}
+			if _, e = db.TakeDelivery(); e != sql.ErrNoRows {
+				t.Fatal("duplicate or premature output", e)
+			}
+		})
+	}
+}
+
+func TestBackgroundCheckpoint(t *testing.T) {
+	db, e := Open(t.TempDir() + "/db")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	v := Turn{Seq: 2, Job: 2, Followup: true, Backend: "codex", IdentityHash: "login", Scope: telegram.Scope{Sender: 42, Chat: -11, Thread: 7}}
+	k := v.Scope.Key()
+	_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
+    VALUES(1,'test_bot',1,?,1,'/job','launch',101,'done'),(2,'test_bot',-2,?,2,'/job','handoff',101,'running');
+    INSERT INTO background(seq,parent,anchor,token,result,closed) VALUES(2,1,1,'child',0,unixepoch());
+    INSERT INTO bindings VALUES(?,1,'binding',1);
+    INSERT INTO codex_threads VALUES('binding','thread','login');
+    INSERT INTO confirmed_turns VALUES(1,'binding','codex');
+    INSERT INTO outbox(seq,body,state) VALUES(1,'ok','sent');
+    INSERT INTO usage VALUES(1,json_object('turnId','turn','prefixKey','key','completedAt',unixepoch(),'last',json_object('totalTokens',17000)))`, k, k, k)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if thread, turn := db.CodexPrefix(v, "key"); thread != "thread" || turn != "turn" {
+		t.Fatal(thread, turn)
+	}
+	if id, _ := db.CodexPrefix(v, "changed"); id != "" {
+		t.Fatal("stale profile")
+	}
+	for _, q := range []string{
+		"UPDATE inbox SET scope='other' WHERE seq=1",
+		"UPDATE inbox SET job=0 WHERE seq=1",
+		"UPDATE outbox SET state='unknown'",
+		"UPDATE codex_threads SET identity_hash='other'",
+		"UPDATE background SET result=1",
+		"UPDATE usage SET stats=json_set(stats,'$.last.totalTokens',90000)",
+		"UPDATE usage SET stats=json_set(stats,'$.completedAt',unixepoch()-1000)",
+		"INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state) SELECT 3,bot,3,scope,1,'/continue','',src,'queued' FROM inbox WHERE seq=1",
+		"INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state) SELECT 3,bot,3,scope,3,'/job','',src,'background' FROM inbox WHERE seq=1; INSERT INTO background(seq,parent,anchor,token) VALUES(3,1,1,'sibling')",
+	} {
+		if _, e = db.db.Exec("SAVEPOINT test; " + q); e != nil {
+			t.Fatal(e)
+		}
+		if id, _ := db.CodexPrefix(v, "key"); id != "" {
+			t.Fatal("checkpoint escaped boundary", q)
+		}
+		if _, e = db.db.Exec("ROLLBACK TO test; RELEASE test"); e != nil {
+			t.Fatal(e)
+		}
+	}
+}

@@ -39,12 +39,20 @@ for line in sys.stdin:
   assert p["cwd"]==os.getcwd() and not p["includeLayers"]
   r=dict(config=dict(model_context_window=500000 if os.path.exists("override") else None))
  elif k.startswith("thread/"):
+  if k=="thread/fork":
+   assert p["lastTurnId"]==tid.replace("11","77") and p["excludeTurns"] and p["threadId"]!=tid
+   if p["threadId"].endswith("33"):
+    emit(id=m["id"],error=dict(code=-32601,message="unsupported"))
+    continue
+  if k=="thread/start": assert "threadId" not in p and "lastTurnId" not in p
   assert p["config"]["model_reasoning_effort"]=="high"
   assert p["config"]["tool_output_token_limit"]==2400
-  assert p["config"]["model_auto_compact_token_limit"]==(193800 if k=="thread/start" else 356250)
+  assert p["config"]["model_auto_compact_token_limit"]==(193800 if k!="thread/resume" else 356250)
   assert p["config"]["model_auto_compact_token_limit_scope"]=="total"
   assert p["config"]["model_post_turn_compact_threshold_percent"]==75
   r=dict(model=p["model"],cwd=os.getcwd(),thread={"id":tid},approvalPolicy="never",sandbox={"type":"dangerFullAccess"})
+  if k=="thread/fork":
+   r["thread"]["forkedFromId"]=p["threadId"] if not p["threadId"].endswith("44") else tid
  elif k=="turn/start":
   emit(id=m["id"],result=dict(turn={"id":"t"}))
   event("item/started",item=dict(type="contextCompaction"))
@@ -95,6 +103,27 @@ for line in sys.stdin:
 		t.Fatal("commentary accepted")
 	}
 	s.Close()
+	for _, expect := range []string{"22", "33", "44"} {
+		bound := 0
+		fork := &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Effort: "high",
+			Prefix: func(key string) (string, string) {
+				if key != s.prefixKey {
+					t.Fatal("unstable settings digest")
+				}
+				return strings.Replace(id, "11", expect, 1), strings.Replace(id, "11", "77", 1)
+			},
+			Bind: func(child string) error { bound++; return nil },
+		}
+		_, err := fork.Send(ctx, "ok", nil)
+		fork.Close()
+		if expect == "44" {
+			if err == nil || bound != 0 {
+				t.Fatal("unverified fork accepted")
+			}
+		} else if err != nil || bound != 1 || fork.forked != (expect == "22") {
+			t.Fatal("incorrect fork or fallback", expect, err, bound)
+		}
+	}
 	s = &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Thread: strings.Replace(id, "11", "22", 1)}
 	if err := os.WriteFile(filepath.Join(dir, "override"), nil, 0600); err != nil {
 		t.Fatal(err)

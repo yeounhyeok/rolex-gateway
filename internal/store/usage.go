@@ -42,5 +42,11 @@ func (s *Store) UsageFor(scope telegram.Scope, seq int64, slot string) (NativeUs
 	if seq <= 0 || slot == "" || s.db.QueryRow(`SELECT u.stats FROM usage u JOIN turn_account a USING(seq) JOIN inbox i USING(seq) WHERE i.seq=? AND i.scope=? AND i.state='done' AND a.slot=?`, seq, scope.Key(), slot).Scan(&stats) != nil {
 		return NativeUsage{}, ErrUnmetered
 	}
+	if slot == "codex" {
+		if v, ok := codexCounter([]byte(stats), "turn"); ok && v.Output > 0 && v.Input+v.Read > 0 {
+			return v, nil
+		}
+		return NativeUsage{}, ErrUnmetered
+	}
 	return parseUsage(stats)
 }

@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 516ce03b7f347530e52e2d07ae050c4a47eebbe2ffc624c71b492472a6a34725
+    digest: e955aa9bb6e29fc30cd8f61810903466d29f1c1ca8233761f73339ba44cad9a3
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:

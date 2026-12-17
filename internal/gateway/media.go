@@ -122,6 +122,11 @@ func (m *Media) startExport(t *store.Turn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	t.Text = fmt.Sprintf("[요청한 결과물 발신 전용 폴더 %s/]\n%s", path, t.Text)
+	hint := fmt.Sprintf("[요청한 결과물 발신 전용 폴더 %s/]", path)
+	if t.Followup {
+		t.Text += "\n" + hint
+	} else {
+		t.Text = hint + "\n" + t.Text
+	}
 	return path, nil
 }

@@ -36,6 +36,13 @@ func TestObservedTopic(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	turn.Followup = true
+	if tail, e := db.TopicContext(&turn, []string{"metrics"}, false); e != nil || tail != "" {
+		t.Fatal("automatic job carried unrelated topic context", e)
+	}
+	if tail, e := db.TopicContext(&turn, []string{"대화"}, true); e != nil || !strings.Contains(tail, "updated") {
+		t.Fatal("explicit topic recall missing", e)
+	}
 	for _, w := range []string{"oldtarget", "oldkeyword", "updated"} {
 		if !strings.Contains(s, w) {
 			t.Fatal(w)

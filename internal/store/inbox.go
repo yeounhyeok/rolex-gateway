@@ -432,7 +432,7 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 		// when the user changes providers while the command is running.
 		if e = tx.QueryRow(`SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?),
             EXISTS(SELECT 1 FROM background WHERE seq=? AND closed IS NOT NULL),
-            EXISTS(SELECT 1 FROM background WHERE seq=? AND result<>0 AND closed IS NOT NULL)`,
+            EXISTS(SELECT 1 FROM background b LEFT JOIN background_policy p USING(seq) WHERE b.seq=? AND b.result<>0 AND b.closed IS NOT NULL AND NOT (coalesce(p.mode,'')='until' AND b.result=75))`,
 			t.Job, t.Job, t.Seq, t.Seq).Scan(&anchor, &t.Followup, &t.Recovery); e != nil {
 			return t, e
 		}

@@ -76,3 +76,12 @@ CREATE TABLE IF NOT EXISTS lessons(
  skill TEXT NOT NULL, keywords TEXT NOT NULL, body TEXT NOT NULL, source INTEGER NOT NULL REFERENCES inbox(seq),
  revisions INTEGER NOT NULL DEFAULT 1, UNIQUE(scope,kind,topic));
 CREATE INDEX IF NOT EXISTS scope_lessons ON lessons(scope,source DESC);
+
+-- Optional local loop. Existing and in-flight one-shot jobs need no migration.
+CREATE TABLE IF NOT EXISTS background_policy(
+ seq INTEGER PRIMARY KEY REFERENCES background(seq),
+ mode TEXT NOT NULL CHECK(mode IN ('steps','until')),
+ attempts INTEGER NOT NULL CHECK(attempts>0),
+ delay INTEGER NOT NULL CHECK(delay>=0),
+ notify INTEGER NOT NULL CHECK(notify IN (0,1)),
+ step INTEGER NOT NULL DEFAULT 0);

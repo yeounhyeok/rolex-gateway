@@ -59,7 +59,7 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 				if !self.routing || t.Slot != "codex" || t.IdentityHash != self.codex.Identity {
 					return nil, telegram.Denied
 				}
-				return &codex.Stream{Config: self.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
+				return &codex.Stream{Config: self.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Prefix: func(key string) (string, string) { return db.CodexPrefix(t, key) }, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
 			if t.Backend == claude.APIName {
 				if !self.routing || t.Slot != claude.APIName {

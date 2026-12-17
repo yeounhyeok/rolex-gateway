@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -62,6 +63,9 @@ func (c *client) read() (wire, error) {
 	}
 	return v, nil
 }
+
+var errForkRejected = errors.New("fork unavailable")
+
 func (c *client) call(method string, params any, out any) error {
 	c.next++
 	if c.write(obj{"id": c.next, "method": method, "params": params}) != nil {
@@ -74,6 +78,9 @@ func (c *client) call(method string, params any, out any) error {
 		}
 		if len(v.ID) == 0 {
 			continue
+		}
+		if method == "thread/fork" && string(v.ID) == fmt.Sprint(c.next) && len(v.Error) > 0 && len(v.Result) == 0 {
+			return errForkRejected
 		}
 		if string(v.ID) != fmt.Sprint(c.next) || len(v.Error) > 0 || json.Unmarshal(v.Result, out) != nil {
 			return fmt.Errorf("%s: %w", method, backend.ErrProtocol)
@@ -182,6 +189,9 @@ type Stream struct {
 	Config                        Config
 	Model, Prompt, Thread, Effort string
 	Bind                          func(string) error
+	Prefix                        func(key string) (thread, turn string)
+	prefixKey                     string
+	forked                        bool
 	c                             *client
 	path                          string
 }
@@ -237,6 +247,10 @@ func (s *Stream) open(ctx context.Context) error {
 		cfg["web_search"] = "live"
 	}
 	params := obj{"approvalPolicy": "never", "sandbox": "danger-full-access", "model": s.Model, "cwd": s.Config.Dir, "developerInstructions": s.Prompt, "config": cfg}
+	// Include configuration in cache eligibility so a policy reload or tool
+	// change immediately invalidates an older checkpoint.
+	encoded, _ := json.Marshal(params)
+	s.prefixKey = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	if s.Thread != "" {
 		if !idPattern.MatchString(s.Thread) {
 			return backend.ErrAccount
@@ -246,12 +260,35 @@ func (s *Stream) open(ctx context.Context) error {
 		params["excludeTurns"] = true
 	}
 	var reply struct {
-		Thread                     struct{ ID, Path string }
+		Thread                     struct{ ID, Path, ForkedFromID string }
 		Model, Cwd, ApprovalPolicy string
 		Sandbox                    struct{ Type string }
 	}
-	if e = c.call(method, params, &reply); e != nil {
-		return e
+	if s.Thread == "" && s.Prefix != nil {
+		id, turn := s.Prefix(s.prefixKey)
+		if idPattern.MatchString(id) && idPattern.MatchString(turn) {
+			// Fork through the exact completed turn, never the current tip. The
+			// parent remains independently addressable via /continue and /stop.
+			params["threadId"], params["lastTurnId"], params["excludeTurns"] = id, turn, true
+			if e = c.call("thread/fork", params, &reply); e == nil {
+				if reply.Thread.ForkedFromID != id || reply.Thread.ID == id {
+					return backend.ErrProtocol
+				}
+				s.forked = true
+			} else if !errors.Is(e, errForkRejected) {
+				return e
+			} else {
+				// No turn has started. An unsupported fork can use a fresh thread.
+				delete(params, "threadId")
+				delete(params, "lastTurnId")
+				delete(params, "excludeTurns")
+			}
+		}
+	}
+	if !s.forked {
+		if e = c.call(method, params, &reply); e != nil {
+			return e
+		}
 	}
 	if !idPattern.MatchString(reply.Thread.ID) || reply.Model != s.Model || reply.Cwd != s.Config.Dir || reply.ApprovalPolicy != "never" || reply.Sandbox.Type != "dangerFullAccess" {
 		return backend.ErrProtocol

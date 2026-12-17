@@ -1,15 +1,26 @@
 """Run a foreground command independently of the Telegram worker.
 
-Usage: background.py REQUEST 'handoff' -- executable [args...]
+Usage: background.py REQUEST 'handoff' [options] -- executable [args...]
+  --steps N                Run N ordered steps, stopping on the first failure.
+  --until N --interval S   Read-only check, at most N attempts. Exit 75 means
+                           pending. Exit 0 means ready. Any other code stops.
+  --interval S             Seconds between calls. Required (>0) for --until.
+  --notify                 On success send just a fixed receipt, no model.
+                           Failures and exhausted checks still need judgment.
+Each call gets ROLEX_STEP (1-based), ROLEX_STEPS and ROLEX_JOB. Use --steps
+only for intended repeats, never to retry a side effect. Combine known stages
+in a script. Use --until only for read-only probes. No waiting model calls.
 Example: background.py 42 'Check metrics.json and summarize accuracy' -- python3 train.py
+Example: background.py 42 'Verify the last result' --steps 3 -- ./step.sh
 Use the current ROLEX request number. Give the next agent exact artifact paths,
 the goal and when to stop. For a pipeline use bash -o pipefail -c '...'.
 Use absolute paths or the current working directory. Set environment variables
 in a private script. Do not put credentials in arguments. For remote training,
 wait for actual completion (e.g. ssh host 'cd ... && python3 train.py').
 The command receives no terminal. Output goes to ~/.rolex/background/JOB/output.log.
-The same chat receives one follow-up on exit. Use /jobs and /stop JOB.
+The same chat receives one follow-up or receipt on exit. Use /jobs and /stop JOB.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -28,7 +39,7 @@ def connect(root):
     return db
 
 
-def reserve(root, parent, after, args):
+def reserve(root, parent, after, args, policy=None):
     db = connect(root)
     cwd = os.getcwd()
     spec = json.dumps([cwd, args], ensure_ascii=False)
@@ -51,6 +62,9 @@ def reserve(root, parent, after, args):
                    (seq, bot, -seq, scope, seq, after, src))
         db.execute('INSERT INTO background(seq,parent,anchor,token) VALUES(?,?,?,?)',
                    (seq, parent, anchor, token))
+        if policy:
+            db.execute('INSERT INTO background_policy(seq,mode,attempts,delay,notify) VALUES(?,?,?,?,?)',
+                       (seq, *policy))
         work = root/'background'/str(seq)
         work.mkdir(mode=0o700, parents=True)
         with (work/'command.json').open('x') as f:
@@ -58,8 +72,8 @@ def reserve(root, parent, after, args):
     return seq, token
 
 
-def launch(root, parent, after, args):
-    seq, token = reserve(root, parent, after, args)
+def launch(root, parent, after, args, policy=None):
+    seq, token = reserve(root, parent, after, args, policy)
     unit = f'rolex-bg-{token}'
     cmd = ['systemd-run', '--user', '--quiet', '--collect', '--unit='+unit,
            '-p', 'UMask=0077', '-p', 'NoNewPrivileges=yes', '-p', 'LimitCORE=0',
@@ -70,7 +84,52 @@ def launch(root, parent, after, args):
     except (OSError, subprocess.SubprocessError):
         # A timeout may race a successful launch. Only the gateway reconciles it.
         raise SystemExit(f'Launch unconfirmed #{seq}. Check /jobs. Do not relaunch.')
-    print(f'#{seq} · 백그라운드 등록 · /stop {seq} · 종료 후 자동 후속 처리')
+    finish = '성공 시 완료 알림' if policy and policy[-1] else '종료 후 자동 후속 처리'
+    print(f'#{seq} · 백그라운드 등록 · /stop {seq} · {finish}')
+
+
+def options(flags):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--steps', type=int)
+    mode.add_argument('--until', type=int)
+    parser.add_argument('--interval', type=int, default=0)
+    parser.add_argument('--notify', action='store_true')
+    opt = parser.parse_args(flags)
+    count = opt.until if opt.until is not None else opt.steps if opt.steps is not None else 1
+    if not 1 <= count <= 2**31-1 or not 0 <= opt.interval <= 2**31-1:
+        parser.error('invalid repeat count or interval')
+    if opt.until is not None and not opt.interval:
+        parser.error('--until requires a positive --interval')
+    if opt.interval and opt.until is None and opt.steps is None:
+        parser.error('--interval requires --steps or --until')
+    if flags:
+        return ('until' if opt.until is not None else 'steps', count, opt.interval, opt.notify)
+
+
+def execute(db, seq, args, cwd, env, output):
+    policy = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='background_policy'").fetchone():
+        policy = db.execute('SELECT mode,attempts,delay FROM background_policy WHERE seq=?', (seq,)).fetchone()
+    mode, count, delay = policy or ('steps', 1, 0)
+    for step in range(1, count + 1):
+        if step > 1 and delay:
+            time.sleep(delay)
+        if policy:
+            # Stop may have arrived while a previous process finished, or
+            # during the delay before systemd sends the termination signal.
+            with db:
+                updated = db.execute("""UPDATE background_policy SET step=? WHERE seq=?
+                    AND EXISTS(SELECT 1 FROM inbox WHERE seq=? AND state='background')""",
+                    (step, seq, seq)).rowcount
+            if not updated:
+                return None
+            env.update(ROLEX_STEP=str(step), ROLEX_STEPS=str(count), ROLEX_JOB=str(seq))
+        code = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
+                              stderr=subprocess.STDOUT, env=env).returncode
+        if (mode == 'until' and code != 75) or (mode == 'steps' and code != 0):
+            break
+    return code
 
 
 def run(root, seq, token):
@@ -94,8 +153,7 @@ def run(root, seq, token):
             if os.getenv(k):
                 env[k] = os.environ[k]
         with (work/'output.log').open('xb') as output:
-            code = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
-                                  stderr=subprocess.STDOUT, env=env).returncode
+            code = execute(db, seq, args, cwd, env, output)
     except (OSError, ValueError):
         pass
     with db:
@@ -109,8 +167,9 @@ if __name__ == '__main__':
     argv = sys.argv[1:]
     if len(argv) == 3 and argv[0] == '_run':
         run(base, int(argv[1]), argv[2])
-    elif len(argv) >= 4 and argv[0].isdigit() and argv[2] == '--' and 1 <= len(argv[1].strip()) <= 4000:
-        launch(base, int(argv[0]), argv[1], argv[3:])
+    elif len(argv) >= 4 and argv[0].isdigit() and '--' in argv[2:-1] and 1 <= len(argv[1].strip()) <= 4000:
+        sep = argv.index('--', 2)
+        launch(base, int(argv[0]), argv[1], argv[sep+1:], options(argv[2:sep]))
     else:
         print(__doc__)
         sys.exit(0 if argv == ['--help'] else 2)

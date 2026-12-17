@@ -108,6 +108,12 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 	if sc.Access != "research-owner" || sc.Kind != "topic" || sc.Chat >= 0 || sc.Thread <= 0 || t.Source < 1 {
 		return "", nil
 	}
+	// The source message is the launch point, not a new Telegram message.
+	// Keep the reader available on demand, without injecting the same chat
+	// tail into every stage of an unrelated background pipeline.
+	if t.Followup && !deep && !roomSubject.MatchString(strings.Join(terms, " ")) {
+		return "", nil
+	}
 	var reply int64
 	e := s.db.QueryRow("SELECT reply FROM topic_lines WHERE chat=? AND thread=? AND mid=?", sc.Chat, sc.Thread, t.Source).Scan(&reply)
 	if e != nil && e != sql.ErrNoRows {

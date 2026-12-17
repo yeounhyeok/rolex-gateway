@@ -121,7 +121,7 @@ func (s *Store) turnUsage(t Turn, stats []byte) (NativeUsage, bool) {
 	}
 	// Prefer verified per-turn usage, including compaction. Never subtract
 	// native totals from a previous RPC total or vice versa.
-	var native struct{ Turn, RpcTotal json.RawMessage }
+	var native struct{ Turn json.RawMessage }
 	if json.Unmarshal(stats, &native) != nil {
 		return NativeUsage{}, false
 	}

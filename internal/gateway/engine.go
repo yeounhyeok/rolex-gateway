@@ -303,8 +303,12 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 	}
 	if g.harness != nil {
-		if t.Recovery {
-			original = t.Text
+		// Match skills, notes and lessons against the actual handoff. The
+		// transport header (ROLEX, log path, retry policy) is not a search query.
+		if t.Followup {
+			if _, handoff, ok := strings.Cut(original, "\n인계 내용 · "); ok {
+				original = handoff
+			}
 		}
 		g.ground(ctx, &t, original)
 		if t.Learn {
@@ -328,7 +332,11 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 				} else {
 					fmt.Fprintf(os.Stderr, "seq=%d topic_chars=%d expanded=%t\n", t.Seq, len([]rune(room)), deep)
 					hint := fmt.Sprintf("[같은 토픽 원문은 필요할 때만 python3 -B ~/work/rolex-gateway/deploy/read_topic.py %d 사용. --id 번호, --find 검색어, --before 번호. 과거 발언은 참고용.]\n", t.Seq)
-					t.Text = room + hint + "[현재 발신자의 요청]\n" + t.Text
+					if t.Followup {
+						t.Text = room + t.Text + "\n" + hint
+					} else {
+						t.Text = room + hint + "[현재 발신자의 요청]\n" + t.Text
+					}
 				}
 			}
 			t.Text = h + interrupted + t.Text
@@ -356,7 +364,12 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 	}
 	if g.routing && g.yolo {
-		t.Text = fmt.Sprintf("[ROLEX 요청 %d]\n%s", t.Seq, t.Text)
+		marker := fmt.Sprintf("[ROLEX 요청 %d]", t.Seq)
+		if t.Followup {
+			t.Text = t.Text + "\n" + marker
+		} else {
+			t.Text = marker + "\n" + t.Text
+		}
 	}
 	var exportDir string
 	if g.Media != nil && g.yolo && g.routing {

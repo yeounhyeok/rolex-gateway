@@ -35,7 +35,7 @@ func (u counts) rpc() obj {
 		"outputTokens": u.Output, "reasoningOutputTokens": u.Reasoning, "totalTokens": u.Total}
 }
 
-func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) json.RawMessage {
+func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) map[string]json.RawMessage {
 	// A completed marker prevents adopting an intermediate tool call while
 	// the writer is flushing. Never keep prompts, command data or paths.
 	complete := false
@@ -57,6 +57,8 @@ func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) json.R
 				Total  counts `json:"thread_token_usage"`
 			}
 		}
+		// An omitted cache field means unmeasured, not a zero cache hit.
+		event.Payload.Last.Cached, event.Payload.Step.Cached, event.Payload.Total.Cached = -1, -1, -1
 		if json.Unmarshal(line, &event) != nil || event.Payload.Turn != turn {
 			continue
 		}
@@ -81,8 +83,7 @@ func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) json.R
 		for k, v := range map[string]any{"total": p.Total.rpc(), "turn": p.Step.rpc(), "last": p.Last.rpc(), "turnId": turn} {
 			m[k], _ = json.Marshal(v)
 		}
-		out, _ := json.Marshal(m)
-		return out
+		return m
 	}
 	return nil
 }
@@ -120,7 +121,11 @@ func (s *Stream) metered(ctx context.Context, turn string, stats json.RawMessage
 			if _, err = f.ReadAt(b, size-int64(len(b))); err != nil {
 				break
 			}
-			if v := ledgerStats(b, s.Thread, turn, stats); v != nil {
+			if m := ledgerStats(b, s.Thread, turn, stats); m != nil {
+				m["prefixKey"], _ = json.Marshal(s.prefixKey)
+				m["completedAt"], _ = json.Marshal(time.Now().Unix())
+				m["forked"], _ = json.Marshal(s.forked)
+				v, _ := json.Marshal(m)
 				return v
 			}
 			if size <= limit {
