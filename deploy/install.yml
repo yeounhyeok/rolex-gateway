@@ -26,3 +26,17 @@
       ansible.builtin.command: /usr/bin/python3 -B /home/ubuntu/.rolex/health.py
       changed_when: false
       when: not ansible_check_mode
+    - name: Check for migrated schedules
+      ansible.builtin.stat:
+        path: /home/ubuntu/.rolex/cron
+      register: schedules
+    - name: Refresh the scheduled runner and Discord filter on migrated hosts
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/{{ item }}"
+        dest: "/home/ubuntu/.rolex/{{ item }}"
+        mode: '0700'
+      loop:
+        - rolex_cron.py
+        - retire_discord.py
+        - health.py
+      when: schedules.stat.isdir | default(false)

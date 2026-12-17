@@ -9,7 +9,7 @@
 - Research Library 617의 모든 토픽에서 소유자와 등록된 사람 2명, 봇 2명의 요청을 ROLEX가 직접 실행합니다. ROLEX 멘션, ROLEX에 대한 답장, 명령을 받습니다. 봇은 명령에 대상 이름을 붙이세요. 예를 들어 `/status@hermes_rolex_bot`입니다. 일반 대화와 다른 봇 대상 명령은 무시합니다. [Telegram 봇 간 통신 설정](https://core.telegram.org/bots/features#bot-to-bot-communication)에 따라 봇이 보낸 메시지가 전달되지 않을 수 있습니다. 같은 토픽에서 봇의 연속 호출은 최대 3회이며 연쇄 호출 사이에 8초, 동일 봇은 25초를 둡니다. 사람이 다시 요청하면 연속 횟수를 초기화합니다.
 - 등록된 발신자 모두 같은 페르소나와 도구, 모델 선택, 개인 노트 검색을 사용합니다. **그룹 멤버와 봇도 서버 사용자 권한으로 파일을 읽고 변경하며 셸을 실행할 수 있습니다.** 접근할 수 있는 자격 증명과 개인 자료도 이 권한에 포함됩니다. 발신자·토픽별 세션 분리는 운영체제 권한을 제한하지 않습니다. 선택한 발췌는 Claude 또는 Codex에 전송되며 답변과 진행 내용은 그룹에서 볼 수 있습니다.
 - 공동연구 포럼은 소유자의 관리자 자격과 등록 발신자의 현재 멤버십, 계정 유형을 대조합니다. 일반 대화에서는 도구 이름과 작성 중인 문장을 표시한 뒤 같은 메시지를 최종 답변으로 교체합니다. 연속된 도구는 횟수로 묶고 인수와 원본 로그는 제외합니다. 주요 인증 정보 패턴이 포함된 답변을 숨기지만 모든 민감한 내용을 식별할 수는 없습니다.
-- 새 Telegram 대화 요청은 Hermes에 넘기지 않습니다. 중복 방지를 위해 과거 research_queue의 업데이트 번호만 확인합니다. 기존 예약 작업과 Discord, API는 별도 Hermes 서비스에 남아 있습니다. `50-rolex.conf`와 `research.py`가 Hermes의 Telegram 폴링, 웹훅 삭제, 메뉴 변경을 막습니다. 별도 수신기를 켜지 마세요.
+- ROLEX가 Telegram 대화와 예약 알림을 담당합니다. 중복 방지를 위해 과거 research_queue의 업데이트 번호만 확인합니다. Hermes의 Telegram·Discord 어댑터를 끄고 API와 웹훅은 유지했습니다. `50-rolex.conf`는 이전 수신기의 네트워크 폴링을 차단합니다. `60-rolex-api.conf`는 서비스 시작 시 로컬 환경 파일을 갱신한 직후 Discord 설정을 제거합니다. Vaultwarden 원본과 Discord 쪽 토큰은 변경하지 않습니다.
 - 일반 대화 워커 2개와 작업 워커 1개가 최대 두 개의 CLI 프로세스를 공유합니다. Claude 로그인 2개와 Codex 로그인 1개가 있습니다. 같은 로그인은 한 번에 한 세션만 실행합니다. 유휴 시간 10분 또는 같은 로그인의 대화 전환 시 프로세스를 정리합니다.
 - 기본 실행기는 Claude Code입니다. 이전 모델 설정 파일이 없으면 sonnet으로 시작합니다. 새 선택은 프로필·채팅·토픽·발신자 범위로 SQLite에 저장합니다. 기존 작업은 시작 시점의 실행기와 모델로 이어집니다. Claude의 worker.lease는 계정별 인증 갱신과 실행이 겹치지 않게 합니다.
 - 도구 실행 전 확인된 인증·한도 거절은 이전에 확인된 연결을 유지합니다. 작업 실행 여부가 불명확하거나 권한이 철회된 경우 자동 재실행하지 않습니다. 전환 이전에 삭제된 연결은 임의로 다른 세션에 붙이지 않았습니다.
@@ -42,7 +42,9 @@
 
 ```bash
 cd ~/work/rolex-gateway
-python3 -B deploy/health.py
+python3 -B deploy/health.py --cron --legacy
+python3 -B ~/.rolex/rolex_cron.py status
+systemctl --user list-timers 'rolex-cron*'
 systemctl --user status rolex.service rolex-keepalive.timer --no-pager
 journalctl --user -u rolex.service -n 40 --no-pager
 ./bin/direct schedule-audit ~/.hermes
@@ -51,11 +53,31 @@ python3 -B deploy/members.py
 python3 -B deploy/menus.py
 ```
 
-`poll.ok`와 `shared.ok`는 각각 현재 서비스의 PID와 최근 정상 처리 시각을 확인하는 파일입니다. 기본 상태 점검은 ROLEX만 확인합니다. 기존 예약 서비스도 확인하려면 `python3 -B deploy/health.py --legacy`를 실행합니다. `accepted`는 접수, `confirmed=true`는 모델 처리 확인, `telegram delivery confirmed`는 Telegram 응답 확인입니다. 인증 거절과 중복 여부를 별도로 기록합니다. 채팅에서 `/status`로 현재 수신기와 설정 모델, 대기 건수를 확인합니다. 이 명령은 모델을 호출하지 않습니다.
+`poll.ok`에서 현재 ROLEX의 PID와 마지막 정상 처리 시각을 확인합니다. 기본 점검은 수신기만 확인합니다. `--cron`은 타이머 활성화와 최근 작업 상태를, `--legacy`는 현재 Hermes의 API와 웹훅 연결만 남았는지 확인합니다. 상태 파일의 이전 프로세스가 남긴 연결 기록은 발행 PID로 구분합니다. `accepted`는 접수, `confirmed=true`는 모델 처리 확인, `telegram delivery confirmed`는 Telegram 응답 확인입니다. 인증 거절과 중복 여부를 별도로 기록합니다. 채팅에서 `/status`로 현재 수신기와 설정 모델, 대기 건수를 확인합니다. 이 명령은 모델을 호출하지 않습니다.
 
 `~/.rolex/research-team.json`에 등록된 Telegram ID만 공동연구 포럼에서 실행 권한을 갖습니다. 최초 등록 시에만 `deploy/members.py --enroll-current`가 현재 관리자 명단과 전체 인원, 사람과 봇 구성 및 신원을 확인한 뒤 파일을 새로 작성합니다. 인자 없이 실행하면 명단과 멤버십을 검증합니다. 이후 가입자는 자동 등록되지 않습니다. 설정 변경 시 서비스를 재시작하고 명령 메뉴는 `python3 -B deploy/menus.py --install`로 갱신합니다.
 
 운영 설정은 권한 0600인 `~/.rolex/telegram.json`과 `account-identities`에 있습니다. 전환 시점에 봇과 사용자 및 포럼을 검증해 등록했습니다. 기존 Hermes 환경 파일의 변경이 이 설정에 자동으로 반영되지 않습니다. 봇 토큰이나 허용 범위를 바꿀 때는 두 서비스의 설정을 함께 갱신합니다. 비밀 파일을 저장소에 추가하지 않습니다.
+
+## ROLEX 예약 작업
+
+2026년 12월 17일 KST에 활성 작업 7개를 systemd 사용자 타이머로 옮겼습니다. `rolex.service`의 재시작은 타이머에 영향을 주지 않습니다. 기존의 완료·일시정지 작업은 그대로 보관합니다.
+
+| 작업 | 한국 시간 기준 | 알림 토픽 |
+| --- | --- | --- |
+| Vaultwarden 세션 유지 | 10분마다 | 8 |
+| AudioMuse 분석 감시 | 10분마다 | 7 |
+| v5 step10 점검 | 30분마다 | 12927 |
+| OCI 비용 감시 | 매일 09시 | 일반 |
+| Watchtower 확인 | 토요일 19시 | 199 |
+| 홈랩 주간 백업 | 일요일 04시 | 7 |
+| n4000 업데이트 보고 | 일요일 05시 20분 | 7 |
+
+- 실행기는 `~/.rolex/rolex_cron.py`이고 일정과 상태는 권한 0600의 `~/.rolex/cron/*.json`에 보관합니다. 작업별 `rolex-cron@<id>.timer`가 같은 ID의 서비스를 실행합니다. 작업 시작 전에 다음 시각을 저장하므로 실패 직후 같은 회차를 재실행하지 않습니다. 서버가 꺼져 여러 회차가 지났을 때는 한 번만 실행합니다.
+- 스크립트 전용 작업 세 개는 모델을 호출하지 않습니다. 백업·OCI·AudioMuse는 출력 해시가 달라진 경우에만 기존 프롬프트와 관측 결과를 Sonnet에 전달합니다. 토요일 Watchtower는 기존 고정 모델을 사용합니다. CLI 계정은 대화 실행기와 같은 잠금 파일을 사용합니다. 알림은 이전 대상에 보내고 빈 출력과 무음 표시는 생략합니다.
+- 기존 인프라 관리 경로인 `~/.hermes/scripts`와 시크릿·캐시를 참조합니다. Hermes의 에이전트나 크론 실행기 없이 동작합니다. 이 디렉터리와 기존 스킬·이력이 필요하므로 `~/.hermes`를 삭제하지 마세요.
+- 최초 이관에 사용한 `deploy/migrate_cron.py`는 기존 7개 일정 전용입니다. 이미 등록된 호스트에서는 재실행을 거부합니다. 이전 설정과 작업 백업은 `~/.local/share/rolex-backups/cron-*`에 있습니다. 작업을 복구할 때는 먼저 해당 ROLEX 타이머를 중지하고 실행 중인 서비스와 다음 시각을 확인합니다. 전체 설정을 덮어쓰면 이전 연동을 다시 켤 수 있습니다.
+- `python3 -B deploy/test_rolex_cron.py`는 임시 상태와 모의 실행기를 사용합니다. 실제 월 비용 조회, 백업, 알림 발송을 하지 않습니다.
 
 ## 테스트와 빌드
 
@@ -81,15 +103,7 @@ ROLEX_SWITCH_TEST=yes go test -count=1 -run TestLiveSwitch -v ./cmd/rolex
 
 ## 전환 복구
 
-백업은 `~/.local/share/rolex-backups/direct-20261217`에 있습니다. 설치 중 상태 점검에 실패하면 직전 바이너리와 서비스 파일을 복구합니다. 아래의 수동 롤백은 최초 전환 전의 구형 중계기로 돌아갑니다. 기존 시스템으로 돌아가야 할 때는 진행 중인 요청과 공동연구 큐를 먼저 확인합니다. 아래 명령은 수신기를 바꾸므로 운영 전환 시에만 실행합니다.
-
-```bash
-cd ~/work/rolex-gateway
-python3 -B deploy/activate.py --rollback
-python3 -B deploy/menus.py --restore
-```
-
-기존 Hermes 단독 수신과 이전 Rolex 중계를 복구합니다. 최신 DB를 백업으로 덮어쓰지 않습니다. 직접 수신 재전환은 구형 수신기를 중지하고 Hermes의 전용 오버라이드를 복원한 뒤에만 진행합니다. 설치 프로그램은 오버라이드가 다르면 중지합니다.
+Telegram 실행기 백업은 `~/.local/share/rolex-backups/direct-20261217` 아래에 있습니다. 설치 도중 상태 점검이 실패하면 직전 바이너리와 서비스 파일을 복구합니다. 이전 Hermes 중계기로 돌아가는 `activate.py --rollback`은 Telegram 어댑터를 끄기 전의 절차입니다. 현재 운영본 복구에는 직전 ROLEX 바이너리와 서비스 파일을 사용하고 최신 DB와 예약 기록은 유지하세요.
 
 ## 대화에 포함되는 자료
 
