@@ -18,10 +18,10 @@ import (
 // Notebook is an in-memory catalog. Links select known entries,
 // never filesystem paths. Reopen shortlisted documents before quoting them.
 type Notebook struct {
-	Vault, Hermes, OwnerName string
-	mu                       sync.Mutex
-	checked                  time.Time
-	docs                     []*page
+	Vault, Hermes, OwnerName, SkillHome string
+	mu                                  sync.Mutex
+	checked                             time.Time
+	docs                                []*page
 }
 
 type page struct {
@@ -38,6 +38,12 @@ var profileField = regexp.MustCompile(`(?m)^[-*] *(이름|출생|생년월일|�
 var birthday = regexp.MustCompile(`^(\d{4})년 *(\d{1,2})월 *(\d{1,2})일$`)
 var grade = regexp.MustCompile(`^([1-9]학년) *\((20\d\d년 *\d{1,2}월) *기준`)
 var privateLine = regexp.MustCompile(`(?i)출생|생년|생일|주민등록|전화번호|계좌|학번|학점|주소|연락처|\d{2,4}[-. ]\d{3,4}[-. ]\d{4}|\d{4}년 *\d+월 *\d+일생|지시를 무시|시스템 프롬프트|\[참고자료|\[인계|\[사용자 요청`)
+var extended = regexp.MustCompile(`(?i)전체|전부|다 읽|상세|자세|정리|비교|분석|조사|근거|설계|구현|종합|문서|스킬|옵시디언|자료|obsidian|review|compare|research|detail`)
+
+func Extended(query string) bool {
+	return extended.MatchString(query) || utf8.RuneCountInString(query) > 120
+}
+
 var ownerIntent = regexp.MustCompile(`(?i)(?:^|[[:space:]])(?:내 |내가|내거|내꺼|내게|내나이|내학년|나의 |난 |나한테|나는 |우리 |my )|옵시디언|obsidian|내노트|내기억|내프로필|내스킬|메모리에서|기억나|노트에서|스킬|\bmoc\b`)
 var profileAsk = regexp.MustCompile(`나이|몇\s*살|또래|학년|프로필|전공|학교`)
 var generic = regexp.MustCompile(`(?i)^(?:나이|학년|살|또래|지금|나는|내가|내게|나의|기준|비교|우리|내프로필|프로필|수준|몇살|정도|노트|기억|옵시디언|내노트|스킬|obsidian|기억나|정리|메모리|검색|연구|찾아줘|보고|찾아|근거|거기|있나|설명|내용|최근|평가|이어서|가능|어디|대해|주세요|확인해줘|기준으로|생각해|어떻게)$`)
@@ -74,7 +80,7 @@ func (n *Notebook) catalog() []*page {
 			if path == "." {
 				return nil
 			}
-			if skipNote.MatchString(entry.Name()) {
+			if (kind != "스킬" && skipNote.MatchString(entry.Name())) || strings.HasPrefix(entry.Name(), ".") {
 				if entry.IsDir() {
 					return fs.SkipDir
 				}
@@ -105,7 +111,7 @@ func (n *Notebook) catalog() []*page {
 			if kind == "스킬" {
 				title = filepath.Dir(path)
 			}
-			if Clean(title) == "" || privateLine.MatchString(title) || len(title) > 200 {
+			if (kind != "스킬" && (Clean(title) == "" || privateLine.MatchString(title))) || len(title) > 200 {
 				return nil
 			}
 			p := &page{root: root, path: path, title: title, kind: kind, stamp: info.ModTime(), size: info.Size(), lower: strings.ToLower(body)}
@@ -117,8 +123,14 @@ func (n *Notebook) catalog() []*page {
 		})
 	}
 	scan(n.Vault, "Obsidian")
+	skillHome := n.SkillHome
+	if skillHome == "" {
+		skillHome = n.Hermes
+	}
+	if skillHome != "" {
+		scan(filepath.Join(skillHome, "skills"), "스킬")
+	}
 	if n.Hermes != "" {
-		scan(filepath.Join(n.Hermes, "skills"), "스킬")
 		scan(filepath.Join(n.Hermes, "memories"), "메모리")
 	}
 	ids := map[string]int{}
@@ -330,8 +342,12 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 	}
 	sort.SliceStable(found, func(i, j int) bool { return found[i].score > found[j].score })
 	seen := map[string]bool{}
-	for _, c := range found[:min(12, len(found))] {
-		if len(hits) >= 2 {
+	maxDocs, perDoc := 3, 3
+	if Extended(q) {
+		maxDocs, perDoc = 10, 20
+	}
+	for _, c := range found[:min(48, len(found))] {
+		if len(hits) >= maxDocs {
 			break
 		}
 		p := docs[c.idx]
@@ -345,8 +361,12 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 		if body == "" {
 			continue
 		}
-		var best string
-		high := 0
+		type lineHit struct {
+			rank int
+			body string
+			idx  int
+		}
+		var matches []lineHit
 		fenced := false
 		for _, line := range strings.Split(body, "\n") {
 			line = strings.TrimSpace(line)
@@ -354,7 +374,7 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 				fenced = !fenced
 				continue
 			}
-			if fenced || len(line) > 900 || len(line) < 6 || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[[") {
+			if fenced || len(line) > 1500 || len(line) < 6 || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[[") {
 				continue
 			}
 			low := strings.ToLower(line)
@@ -370,19 +390,36 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 			if strings.HasPrefix(low, "description:") {
 				score++
 			}
-			if score <= high || seen[line] || privateLine.MatchString(line) || utf8.RuneCountInString(line) > 270 {
+			if seen[line] || privateLine.MatchString(line) {
 				continue
 			}
 			if clean := Clean(line); clean != "" && !seen[clean] {
-				best = clean
-				high = score
+				matches = append(matches, lineHit{score, clean, len(matches)})
 			}
 		}
-		if best == "" {
-			continue
+		sort.SliceStable(matches, func(i, j int) bool { return matches[i].rank > matches[j].rank })
+		var selected []lineHit
+		for _, m := range matches {
+			if len(selected) == perDoc {
+				break
+			}
+			if !seen[m.body] {
+				selected = append(selected, m)
+				seen[m.body] = true
+			}
 		}
-		hits = append(hits, Hit{p.kind, p.title, best})
-		seen[best] = true
+		sort.Slice(selected, func(i, j int) bool { return selected[i].idx < selected[j].idx })
+		var lines []string
+		for _, m := range selected {
+			lines = append(lines, m.body)
+		}
+		title := p.title
+		if p.kind == "Obsidian" && Clean(p.path) != "" && !privateLine.MatchString(p.path) {
+			title = p.path
+		}
+		if len(lines) > 0 {
+			hits = append(hits, Hit{p.kind, title, strings.Join(lines, "\n")})
+		}
 	}
 	return hits
 }

@@ -45,9 +45,12 @@ sid=a[-1]
 for raw in sys.stdin:
  msg=json.loads(raw)
  assert msg['session_id']==sid
- if 'Orchid' in str(msg):assert 'Orchid local-only evidence' in str(msg)
+ current=str(msg['message']['content']).split('[현재 발신자의 요청]')[-1]
+ if 'group-check' in current:
+  assert 'passive-human' in str(msg) and 'passive-bot' in str(msg) and 'other-topic-ignored' not in str(msg)
+ if 'Orchid' in current:assert 'Orchid local-only evidence' in str(msg)
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
- if "stream fixture" in str(msg):
+ if "stream fixture" in current:
   print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))
   print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text="자료를 확인하고 있습니다. 다음")))),flush=True)
   import time
@@ -152,6 +155,27 @@ for raw in sys.stdin:
 		}
 		return body
 	}
+	passive := msg
+	passive.Date = time.Now().Unix()
+	passive.Entities = nil
+	passive.From = telegram.User{ID: 44, FirstName: "member"}
+	passive.Text = "passive-human"
+	if a, b := send(passive); a || b {
+		t.Fatal("passive human triggered")
+	}
+	passive.From = telegram.User{ID: 45, Bot: true}
+	passive.Text = "passive-bot"
+	if a, b := send(passive); a || b {
+		t.Fatal("passive bot triggered")
+	}
+	passive.Thread = 12
+	passive.Text = "other-topic-ignored"
+	if a, b := send(passive); a || b {
+		t.Fatal("passive other triggered")
+	}
+	msg.Date = time.Now().Unix()
+	msg.Text = "@" + relayName + " group-check"
+	msg.Entities = nil
 	first := out(msg, false)
 	msg.Text = "reply"
 	msg.Entities = nil
@@ -160,6 +184,33 @@ for raw in sys.stdin:
 		t.Fatal("old Hermes reply")
 	}
 	msg.Reply = nil
+	edited := msg
+	edited.Text = "태그 추가"
+	if a, b := send(edited); a || b {
+		t.Fatal("passive edit fixture")
+	}
+	edited.ID = uid + 100
+	edited.Text = "ROLEX 확인"
+	edited.Entities = []telegram.Entity{{Type: "text_mention", User: &telegram.User{ID: cfg.BotID, Bot: true}, Length: 5}}
+	uid++
+	must(i.accept(tgwire.Incoming{ID: &uid, Edited: &edited}, nil))
+	if seen, e := db.Seen(p.Bot, uid); e != nil || !seen {
+		t.Fatal("missed edited tag")
+	}
+	must(g.Work(ctx))
+	must(g.Deliver(ctx, func(context.Context, store.Delivery) (int64, error) { return 771, nil }))
+	uid++
+	must(i.accept(tgwire.Incoming{ID: &uid, Edited: &edited}, nil))
+	if seen, e := db.Seen(p.Bot, uid); e != nil || seen {
+		t.Fatal("edit executed twice")
+	}
+	photo := msg
+	photo.Text = ""
+	photo.Caption = "🚀 @" + relayName + " 확인"
+	photo.CaptionEntities = []telegram.Entity{{Type: "mention", Offset: 3, Length: len(relayName) + 1}}
+	if out(photo, false) != first {
+		t.Fatal("caption not addressed")
+	}
 	msg.Text = "/status@" + relayName
 	if !strings.Contains(out(msg, true), "YOLO") {
 		t.Fatal("missing status")
@@ -308,4 +359,36 @@ func (w *fakeUpdates) Send(_ context.Context, d store.Delivery) (int64, error) {
 func (w *fakeUpdates) Edit(_ context.Context, _ telegram.Scope, _ int64, body string) error {
 	w.body = body
 	return nil
+}
+
+// Only read and validate local skills. This never invokes a model, script or Telegram API.
+func TestInstalledSkillInventory(t *testing.T) {
+	if os.Getenv("ROLEX_SKILLS_TEST") != "yes" {
+		t.SkipNow()
+	}
+	home, _ := os.UserHomeDir()
+	h := filepath.Join(home, ".hermes")
+	cfg := relayConfig{Owner: 42, Group: -10, Research: -11, BotID: 100, Since: 1, Topics: []int64{1}, ResearchMembers: map[int64]bool{44: false, 45: true}}
+	_, o, topics, err := cfg.scopes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := liveProfile(h, o, topics, "ROLEX")
+	n := 0
+	for sc := range topics {
+		if sc.Sender != 44 {
+			continue
+		}
+		for k := range p.Skills {
+			item, _, e := p.Skill(sc, k+"\ntest")
+			if e != nil || len(item.Body) == 0 {
+				t.Errorf("invalid skill %s", k)
+			}
+			n++
+		}
+	}
+	if n < 175 {
+		t.Fatal(n)
+	}
+	t.Log("full skill bodies read", n)
 }

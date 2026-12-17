@@ -64,7 +64,7 @@ func (c Config) OpenAgent(id string, resume bool) (*Client, error) {
 	return c.start(id, resume, false, true)
 }
 func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error) {
-	if !uuid.MatchString(id) || !filepath.IsAbs(c.Binary) || !filepath.IsAbs(c.Dir) || !filepath.IsAbs(c.Home) || strings.TrimSpace(c.Prompt) == "" || utf8.RuneCountInString(c.Prompt) > 2000 || c.Model == "" {
+	if !uuid.MatchString(id) || !filepath.IsAbs(c.Binary) || !filepath.IsAbs(c.Dir) || !filepath.IsAbs(c.Home) || strings.TrimSpace(c.Prompt) == "" || utf8.RuneCountInString(c.Prompt) > 8192 || c.Model == "" {
 		return nil, errors.New("invalid Claude profile")
 	}
 	mode := "--session-id"

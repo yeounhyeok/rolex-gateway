@@ -40,3 +40,10 @@ CREATE INDEX IF NOT EXISTS scope_routes ON route_changes(scope,seq);
 CREATE TABLE IF NOT EXISTS codex_threads(native TEXT PRIMARY KEY REFERENCES bindings(native) ON DELETE CASCADE,thread TEXT NOT NULL UNIQUE,identity_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS confirmed_turns(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),native TEXT NOT NULL REFERENCES bindings(native) ON DELETE CASCADE,backend TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS confirmed_backend ON confirmed_turns(native,backend,seq);
+
+-- Observed forum speech is reference data only. No row here enters the job queue.
+CREATE TABLE IF NOT EXISTS topic_lines(
+ chat INTEGER NOT NULL,thread INTEGER NOT NULL,mid INTEGER NOT NULL,stamp INTEGER NOT NULL,
+ speaker TEXT NOT NULL,body TEXT NOT NULL,reply INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(chat,thread,mid)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS topic_expiry ON topic_lines(stamp);

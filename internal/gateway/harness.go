@@ -54,6 +54,7 @@ func (g *Engine) AudienceOK(ctx context.Context, s telegram.Scope) bool {
 
 // Short continuations should not rebuild the native tool catalog. Keep
 // explicit searches and unrelated questions independent of the previous mode.
+var recallTopic = regexp.MustCompile(`(?i)대화|발언|앞선|앞에서|저번|지난|이전|아까|논의|요약|메시지|히스토리|history|earlier|discuss`)
 var followLocal = regexp.MustCompile(`(?i)^(?:[ㅋㅎㅇㄱㄴ]+|ok|yes|no|go|continue|retry|stop|응|네|그래|아니|그거|그럼|이거|지금|그대로|아까|그렇게|확인|체크|진행|시작|중지|중단|멈춰|됐어|됐나|어때|왜|해줘|해봐|해|좀|봐|해줄래|알려줘|켜|꺼|켜줘|꺼줘|[[:punct:] ？…])+\z`)
 var localOperation = regexp.MustCompile(`상태|서버|ssh|docker|systemctl|재시작|재부팅|전원|종료|다시|먹통`)
 var externalTopic = regexp.MustCompile(`검색|인터넷|외부|https?://|웹|뉴스|시세|날씨|가격|출처|공식|최신|논문|search|look up`)
@@ -135,9 +136,14 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 		}
 	}
 	base := pickSources(result)
+	budget := 8000
+	if continuity.Extended(query) {
+		base = result.Hits
+		budget = 48000
+	}
 	result.Hits = notes
 	for _, h := range base {
-		if len(result.Hits) >= 3 {
+		if len(result.Hits) >= 16 {
 			break
 		}
 		dup := false
@@ -187,8 +193,12 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	size := 0
 	for _, hit := range result.Hits {
 		n := utf8.RuneCountInString(hit.Text)
-		if size+n > 1050 {
-			continue
+		if budget-size < 100 {
+			break
+		}
+		if n > budget-size {
+			hit.Text = string([]rune(hit.Text)[:budget-size-32]) + "… (추가 내용은 원문에서 확인)"
+			n = utf8.RuneCountInString(hit.Text)
 		}
 		name := "ref:" + hit.Kind + ":" + hit.Name
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(hit.Text)))

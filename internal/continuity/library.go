@@ -144,11 +144,15 @@ func (l *Library) load() []document {
 	}
 	// Only select relevant prose. Never execute a skill, follow references or
 	// present an installed skill as a tool grant.
-	if l.Hermes != "" {
-		root, e := os.OpenRoot(l.Hermes)
+	home := l.Hermes
+	if l.Notes != nil && l.Notes.SkillHome != "" {
+		home = l.Notes.SkillHome
+	}
+	if home != "" {
+		root, e := os.OpenRoot(home)
 		if e == nil {
 			defer root.Close()
-			for _, pattern := range []string{"skills/*/SKILL.md", "skills/*/*/SKILL.md"} {
+			for _, pattern := range []string{"skills/*/SKILL.md", "skills/*/*/SKILL.md", "skills/*/*/*/SKILL.md"} {
 				paths, _ := fs.Glob(root.FS(), pattern)
 				for _, rel := range paths {
 					id := strings.TrimSuffix(strings.TrimPrefix(rel, "skills/"), "/SKILL.md")
@@ -164,7 +168,7 @@ func (l *Library) load() []document {
 					if !good {
 						continue
 					}
-					b, e := read(l.Hermes, rel, 256<<10)
+					b, e := read(home, rel, 256<<10)
 					if e != nil {
 						continue
 					}
@@ -211,6 +215,10 @@ func (l *Library) Lookup(query string) Context {
 		h Hit
 	}
 	var results []candidate
+	count, chars := 4, 1000
+	if Extended(query) {
+		count, chars = 16, 6000
+	}
 	for _, d := range l.load() {
 		type match struct {
 			weight int
@@ -269,9 +277,9 @@ func (l *Library) Lookup(query string) Context {
 				}
 			}
 		}
-		for _, m := range top[:min(3, len(top))] {
-			if len(lines) < 6 && !slices.Contains(lines, cut(m.line, 186)) {
-				lines = append(lines, cut(m.line, 255))
+		for _, m := range top[:min(count, len(top))] {
+			if len(lines) < count+3 && !slices.Contains(lines, cut(m.line, 186)) {
+				lines = append(lines, cut(m.line, chars))
 			}
 		}
 		results = append(results, candidate{best, Hit{d.kind, d.name, strings.Join(lines, "\n")}})
@@ -288,7 +296,7 @@ func (l *Library) Lookup(query string) Context {
 			out.Local = true
 		}
 		if h.Kind == "스킬" || h.Kind == "Obsidian" {
-			h.Text = cut(h.Text, 355)
+			h.Text = cut(h.Text, chars)
 		}
 		out.Hits = append(out.Hits, h)
 	}

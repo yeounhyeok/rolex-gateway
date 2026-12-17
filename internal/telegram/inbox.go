@@ -5,14 +5,15 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 )
 
 var Denied = errors.New("message not admitted")
 
 type User struct {
-	ID  int64
-	Bot bool `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	Username  string `json:"username"`
+	ID        int64
+	Bot       bool `json:"is_bot"`
 }
 type Chat struct {
 	ID    int64
@@ -20,6 +21,8 @@ type Chat struct {
 	Forum bool `json:"is_forum"`
 }
 type Entity struct {
+	User           *User
+	URL            string
 	Type           string
 	Offset, Length int
 }
@@ -54,6 +57,7 @@ type Update struct {
 	Message *Message
 }
 type Rule struct {
+	AllowSkills                bool
 	Profile, Workspace, Access string
 	Users, Admins              map[int64]bool
 	PeerBots                   map[int64]bool // enrolled group actors, with expected Telegram is_bot value
@@ -93,22 +97,12 @@ type Input struct {
 	Wait                         bool   // /queue explicitly waits for the current answer
 }
 
-func mention(m *Message, bot string) bool {
-	text := utf16.Encode([]rune(m.Text))
-	for _, e := range m.Entities {
-		if e.Type == "mention" && e.Offset >= 0 && e.Offset < len(text) && e.Length > 0 && e.Length <= len(text)-e.Offset && strings.EqualFold(string(utf16.Decode(text[e.Offset:e.Offset+e.Length])), "@"+bot) {
-			return true
-		}
-	}
-	return false
-}
-
 // AddressedTo excludes automatic replies to the forum topic starter.
 func (m *Message) AddressedTo(bot string, id int64) bool {
 	if m.Reply != nil && m.Reply.From.Bot && m.Reply.From.ID == id && m.Reply.Chat.ID == m.Chat.ID && (!m.Topic || m.Reply.ID != m.Thread) {
 		return true
 	}
-	return mention(m, bot)
+	return mention(m, bot, id)
 }
 func (p Policy) Admit(u Update) (Input, error) {
 	var in Input
@@ -190,7 +184,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 			}
 			cmd = key
 		case "/skill":
-			if !dm || botReply {
+			if (!dm && !r.AllowSkills) || botReply {
 				return Input{}, Denied
 			}
 			cmd = key
@@ -236,7 +230,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 				return Input{}, Denied
 			}
 		}
-	} else if !dm && !r.Free && !botReply && !mention(m, p.Bot) {
+	} else if !dm && !r.Free && !botReply && !mention(m, p.Bot, p.BotID) {
 		return Input{}, Denied
 	}
 	if cmd == "" && !stripped && !botReply && r.Admins[sender] {

@@ -13,9 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-// Only explicitly configured owner DM has access to the Hermes root. Group
-// prompts come from a separate map and cannot request memory or skill files.
+// The native skill catalog is separate from the legacy DM-only memory reader.
 type Profile struct {
+	SkillHome     string
 	ForumDefault  bool
 	Owner         telegram.Scope
 	Home, Persona string
@@ -40,7 +40,7 @@ func (p Profile) Prompt(s telegram.Scope) (string, bool) {
 		}
 	}
 	x = strings.TrimSpace(x)
-	return x, x != "" && utf8.RuneCountInString(x) <= 2000
+	return x, x != "" && utf8.RuneCountInString(x) <= 8192
 }
 func read(home, path string, limit int64) (string, error) {
 	if !filepath.IsAbs(home) || !filepath.IsLocal(path) {
@@ -149,11 +149,23 @@ func (p Profile) Skill(s telegram.Scope, arg string) (Item, string, error) {
 	spec, task, ok := strings.Cut(arg, "\n")
 	task = strings.TrimSpace(task)
 	name, section, has := strings.Cut(strings.TrimSpace(spec), "::")
-	cat, id, pair := strings.Cut(name, "/")
-	if !ok || task == "" || !pair || !slug.MatchString(cat) || !slug.MatchString(id) || !p.private(s) || !p.Skills[name] || len(section) > 160 || has && section == "" {
+	allowed := p.private(s)
+	root := p.Home
+	if p.SkillHome != "" {
+		root = p.SkillHome
+		if s.Kind == "topic" {
+			_, allowed = p.Prompt(s)
+		}
+	}
+	for _, part := range strings.Split(name, "/") {
+		if !slug.MatchString(part) {
+			return Item{}, "", telegram.Denied
+		}
+	}
+	if !ok || task == "" || !allowed || !p.Skills[name] || len(section) > 160 || has && section == "" {
 		return Item{}, "", telegram.Denied
 	}
-	body, e := read(p.Home, "skills/"+name+"/SKILL.md", 256<<10)
+	body, e := read(root, "skills/"+name+"/SKILL.md", 256<<10)
 	if e != nil {
 		return Item{}, "", e
 	}
@@ -167,7 +179,7 @@ func (p Profile) Skill(s telegram.Scope, arg string) (Item, string, error) {
 		body = excerpt(body, section)
 	}
 	body = strings.TrimSpace(body)
-	if body == "" || utf8.RuneCountInString(body) > 3000 {
+	if body == "" || p.SkillHome == "" && utf8.RuneCountInString(body) > 3000 {
 		return Item{}, "", telegram.Denied
 	}
 	return item("skill:"+strings.TrimSpace(spec), body), task, nil

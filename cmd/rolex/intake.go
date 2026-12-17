@@ -26,7 +26,66 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 	}
 	m := u.Message
 	shared := u.ChatID() == i.c.Research && i.c.Research < 0
-	if m == nil || m.From.ID == i.c.BotID || m.SenderChat != nil || m.Business != "" {
+	edited := false
+	if shared && m == nil && u.Edited != nil {
+		m = u.Edited
+		edited = true
+	}
+	if m == nil || m.From.ID == i.c.BotID || m.Business != "" {
+		return nil
+	}
+	if shared && m.Chat.Type == "supergroup" {
+		// This forum is pinned by chat ID and verified on enrollment.
+		m.Chat.Forum = true
+		if m.Caption != "" && m.Text == "" {
+			m.Text = m.Caption
+			m.Entities = m.CaptionEntities
+		}
+		if m.ID <= 0 || m.Date < i.c.Since || m.Date > time.Now().Unix()+60 {
+			return nil
+		}
+		thread := int64(1)
+		if m.Topic {
+			thread = m.Thread
+			if thread < 1 {
+				return nil
+			}
+		}
+		var reply int64
+		if r := m.Reply; r != nil && r.Chat.ID == m.Chat.ID && r.ID > 0 && r.ID < m.ID && (!m.Topic || r.ID != thread) && (r.Topic && r.Thread == thread || !r.Topic && thread == 1) {
+			reply = r.ID
+			// Telegram supplies the original even when it predates the listener.
+			if r.Date > 0 && r.From.ID != i.c.BotID {
+				body := r.Text
+				if body == "" {
+					body = r.Caption
+				}
+				if e := i.db.Observe(m.Chat.ID, thread, r.ID, r.Date, 0, store.Speaker(r.From), body); e != nil {
+					return e
+				}
+			}
+		}
+		if m.Text != "" || edited {
+			if e := i.db.Observe(m.Chat.ID, thread, m.ID, m.Date, reply, store.Speaker(m.From), m.Text); e != nil {
+				return e
+			}
+		}
+		if edited {
+			if !m.AddressedTo(relayName, i.c.BotID) || strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
+				return nil
+			}
+			seen, e := i.db.AlreadyAddressed(m.Chat.ID, m.ID)
+			if e != nil || seen {
+				return e
+			}
+			u.Message = m
+		}
+		if m.AddressedTo(relayName, i.c.BotID) {
+			_, peer := i.c.ResearchMembers[m.From.ID]
+			fmt.Fprintf(os.Stderr, "research tag owner=%t enrolled=%t bot=%t anonymous=%t edit=%t forwarded=%t\n", m.From.ID == i.c.Owner, peer, m.From.Bot, m.SenderChat != nil, edited, len(m.ForwardOrigin) != 0)
+		}
+	}
+	if m.SenderChat != nil {
 		return nil
 	}
 	if m.From.ID == i.c.Owner {
@@ -43,11 +102,13 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 		m.Text = m.Caption
 		m.Entities = m.CaptionEntities
 	}
+	explicitTag := false
 	if m.Chat.ID < 0 {
 		text := strings.TrimSpace(m.Text)
 		if words := strings.Fields(text); len(words) > 1 && strings.EqualFold(words[0], "@"+relayName) {
 			cmd, _, _ := strings.Cut(words[1], "@")
-			if cmd == "/model" || cmd == "/backend" || cmd == "/status" || cmd == "/now" || cmd == "/queue" {
+			if cmd == "/model" || cmd == "/backend" || cmd == "/status" || cmd == "/now" || cmd == "/queue" || cmd == "/skill" {
+				explicitTag = true
 				m.Text = strings.TrimSpace(text[len(words[0]):])
 			}
 		}
@@ -56,7 +117,7 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 		text := strings.TrimSpace(m.Text)
 		if strings.HasPrefix(text, "/") {
 			_, name, directed := strings.Cut(strings.Fields(text)[0], "@")
-			if m.From.Bot && !directed || directed && !strings.EqualFold(name, relayName) {
+			if m.From.Bot && !directed && !explicitTag || directed && !strings.EqualFold(name, relayName) {
 				return nil
 			}
 		} else if !m.AddressedTo(relayName, i.c.BotID) {
@@ -87,6 +148,7 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 			return e
 		}
 		if !ok {
+			fmt.Fprintln(os.Stderr, "research bot loop suppressed")
 			_, e = i.db.Ignore(p.Bot, *u.ID)
 			return e
 		}

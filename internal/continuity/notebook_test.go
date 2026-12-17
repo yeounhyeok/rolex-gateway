@@ -93,3 +93,16 @@ func TestNotebookFederation(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestExtendedNotebookReadsMultipleLines(t *testing.T) {
+	n, write := sampleBook(t)
+	var lines []string
+	for i := 0; i < 14; i++ {
+		lines = append(lines, "Orchid "+strings.Repeat(string(rune('a'+i))+" ", 90))
+	}
+	write("vault/Orchid.md", strings.Join(lines, "\n"))
+	h := n.Find("옵시디언 Orchid 자료 전체 분석")
+	if len(h) == 0 || len(h[0].Text) < 2000 || !strings.Contains(h[0].Text, strings.TrimSpace(lines[13])) {
+		t.Fatal("missing long evidence")
+	}
+}
