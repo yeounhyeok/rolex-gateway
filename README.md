@@ -11,7 +11,7 @@
 - Research Library 617의 모든 토픽에서 소유자와 등록된 사람 2명, 봇 2명의 요청을 ROLEX가 직접 실행합니다. 사람은 멘션과 답장, 명령을 받습니다. 봇은 명시적 ROLEX 멘션이나 대상 지정 명령만 받습니다. 봇의 ⏳ 작업 중 알림은 무시하고 같은 글의 태그된 최종 수정본은 처리합니다. 봇은 명령에 대상 이름을 붙이세요. 예를 들어 `/status@hermes_rolex_bot`입니다. 일반 대화는 같은 토픽의 참고 자료로만 보관합니다. 다른 봇 대상 명령은 실행하지 않습니다. [Telegram 봇 간 통신 설정](https://core.telegram.org/bots/features#bot-to-bot-communication)에 따라 봇이 보낸 메시지가 전달되지 않을 수 있습니다. 같은 토픽에서 봇의 연속 호출은 최대 3회이며 연쇄 호출 사이에 8초, 동일 봇은 25초를 둡니다. 사람이 다시 요청하면 연속 횟수를 초기화합니다.
 - 등록된 발신자 모두 같은 페르소나와 도구, 모델 선택, 개인 노트 검색을 사용합니다. **그룹 멤버와 봇도 서버 사용자 권한으로 파일을 읽고 변경하며 셸을 실행할 수 있습니다.** 접근할 수 있는 자격 증명과 개인 자료도 이 권한에 포함됩니다. 발신자·토픽별 세션 분리는 운영체제 권한을 제한하지 않습니다. 선택한 발췌는 Claude 또는 Codex에 전송되며 답변과 진행 내용은 그룹에서 볼 수 있습니다.
 - 공동연구 포럼은 소유자의 관리자 자격과 등록 발신자의 현재 멤버십, 계정 유형을 대조합니다. 일반 대화에서는 도구 이름과 작성 중인 문장을 표시한 뒤 같은 메시지를 최종 답변으로 교체합니다. 연속된 도구는 횟수로 묶고 인수와 원본 로그는 제외합니다. 주요 인증 정보 패턴이 포함된 답변을 숨기지만 모든 민감한 내용을 식별할 수는 없습니다.
-- ROLEX가 Telegram 대화와 예약 알림을 담당합니다. 중복 방지를 위해 과거 research_queue의 업데이트 번호만 확인합니다. Hermes의 Telegram·Discord 어댑터를 끄고 API와 웹훅은 유지했습니다. `50-rolex.conf`는 Telegram·Discord가 꺼져 있고 API가 지정된 사설 주소에 설정된 경우에만 호환 서비스를 시작합니다. 옛 릴레이와 임시 큐는 사용하지 않습니다. Vaultwarden 원본과 Discord 쪽 토큰은 변경하지 않습니다.
+- Telegram 대화와 예약 알림은 ROLEX에서 처리합니다. 과거 research_queue의 업데이트 번호는 중복 검사에만 사용합니다. 이전 Hermes 서비스는 제거했습니다. Discord와 Uptime Kuma 자동 복구 웹훅은 사용하지 않습니다.
 - Claude 구독 로그인 2개, Codex 로그인 1개와 별도의 Anthropic API 키를 사용합니다. Codex는 스레드별로 프로세스를 분리합니다. 유휴 세션은 최대 10분 동안 유지합니다.
 - 기본 실행기는 Claude Code입니다. 기본 모델은 Claude Sonnet 5.5이고 추론 강도는 지원하는 모델에서 high입니다. 새 선택은 프로필·채팅·토픽·발신자 범위로 SQLite에 저장합니다. 기존 작업은 시작 시점의 실행기와 모델로 이어집니다. 새 세션은 로그인 지문을 매번 검증합니다. 예약 작업은 기존처럼 worker.lease 단독 잠금을 사용합니다.
 - DM, 개인 포럼, 공동연구 그룹과 독립 작업이 총 7개의 실행 자리를 공유합니다. 종류별 예약이나 계정별 동시 실행 제한 없이 실행 가능한 요청을 접수 순서대로 처리합니다. 같은 발신자·토픽의 일반 대화와 동일한 작업 ID 안에서는 순서를 유지합니다. 같은 대화에서 따로 실행할 작업은 `/job 요청`을 사용하세요. 서로 다른 작업이 같은 파일을 동시에 수정하지 않도록 주의하세요.
@@ -62,7 +62,7 @@
 ## 과거 기록과 학습
 
 - `/history 검색어`는 모델을 호출하지 않고 최대 8건을 보여 줍니다. ‘예전에 ino에서 GPU 설정한 거 찾아줘’처럼 물으면 관련 발췌를 최대 3건까지 선별합니다. 실행기는 진행 중인 요청에서 `python3 -B ~/.rolex/recall.py 요청번호 '검색어' --offset 8`로 다음 결과를 읽을 수 있습니다.
-- 검색 범위는 현재 대화입니다. ROLEX는 같은 발신자에게 전달한 문답과 공동연구 토픽에서 수신한 발언을 검색합니다. 이전 Hermes 원본은 채팅·토픽·세션 키·출처를 확인한 후 별도 SQLite FTS5 파일 `~/.rolex/archive-v1.db`에 색인합니다. 압축 전 원문도 포함합니다. 삭제·숨김 처리된 세션, 도구 기록, 요약, 미완료 답변 및 민감한 패턴은 제외합니다. 패턴으로 모든 민감 정보를 가려낼 수는 없습니다. 이력 데이터 변경 후 `python3 -B ~/.rolex/recall.py --build --force`로 다시 만드세요.
+- 검색 범위는 현재 대화입니다. ROLEX는 같은 발신자에게 전달한 문답과 공동연구 토픽에서 수신한 발언을 검색합니다. `~/.rolex/history/`에 보존한 원본은 채팅·토픽·세션 키·출처를 확인한 후 별도 SQLite FTS5 파일 `~/.rolex/archive-v1.db`에 색인합니다. 압축 전 원문도 포함합니다. 삭제·숨김 처리된 세션, 도구 기록, 요약, 미완료 답변 및 민감한 패턴은 제외합니다. 패턴으로 모든 민감 정보를 가려낼 수는 없습니다. 이력 데이터 변경 후 `python3 -B ~/.rolex/recall.py --build --force`로 다시 만드세요.
 - `/memory`는 이 토픽에서 내가 저장한 기억과 절차를 보여 줍니다. `/memory 단어`로 검색하고 `/memory save 내용`과 `/memory forget 번호`로 관리합니다. 기억 삭제는 원문 기록과 이미 전달된 세션 내용을 지우지 않습니다. 그룹에서는 명령과 답변이 참여자에게 보입니다.
 - 직접 쓴 선호와 기억 요청, 도구 사용 후 최종 답변에 명시한 절차·검증·원인·실패를 로컬에서 선별합니다. 검증 문구는 모델이 보고한 결과입니다. 동일 주제는 중복을 줄여 갱신하며 검증 근거 없는 결과를 성공 절차로 올리지 않습니다. 인용 자료·첨부·봇의 답변은 자동 학습 대상에서 제외합니다. 공유 스킬 원본을 유지하고 발신자·토픽별로 보완합니다. 필요할 때만 최대 4건, 본문 합계 850자를 참고합니다.
 - 학습한 절차를 직접 쓰려면 첫 줄에 `/skill learned/번호`, 다음 줄에 요청을 적습니다. 기존 스킬에는 호출할 때 ROLEX용 경로와 도구 사용 규칙을 추가합니다. 실제 외부 도구 설치나 로그인 여부는 별도로 확인해야 합니다.
@@ -77,7 +77,7 @@
 - 구독 계정 두 개의 5시간·주간 사용률을 시작 시점부터 2분 간격으로 조회합니다. 소유자는 DM과 개인 포럼에서 `/status`로 확인할 수 있습니다. 두 한도 중 하나라도 100%면 그 계정을 제외합니다. 두 계정이 모두 소진되면 유료 API로 자동 전환하지 않습니다.
 - 새 대화와 새 작업은 계정별로 5시간·주간 사용률 중 높은 값을 비교해 그 값이 낮은 계정을 고릅니다. 같은 값이면 나머지 사용률이 낮은 계정을 고릅니다. 둘 다 같거나 비교할 수 없으면 번갈아 배정합니다. 일반 대화는 두 계정의 높은 값을 비교해 현재 계정이 10%포인트 이상 높거나 한도에 도달하면 다음 요청부터 전환합니다. 기존 별도 작업은 계정을 유지하며 한도에 도달하면 실행을 보류합니다. 계정별 대화와 자료 캐시는 분리하고 일반 대화의 최근 문답만 아래 기준으로 인계합니다.
 - 등록된 사용자는 `/backend anthropic-api`로 **별도 과금**되는 Anthropic API를 선택할 수 있습니다. 최초 선택은 Sonnet 5.5이며 이후에는 마지막 API 모델을 사용합니다. `/model api:claude-haiku-5-5`처럼 지정하거나 버튼으로 선택하세요. `/backend claude`는 구독으로 돌아갑니다. 구독 한도를 소진해도 유료 API로 자동 전환하지 않습니다.
-- 기존 설치에서 `python3 -B deploy/import_anthropic.py`는 Hermes의 수동 API 키만 `~/.rolex/anthropic.key`로 복사합니다. 기존 파일은 덮어쓰지 않습니다. 시작 시 별도 Claude Code 프로필의 인증과 API 모델 목록을 확인합니다. 같은 OS 계정의 셸 도구는 키 파일에 접근할 수 있습니다.
+- 기존 설치에서 `python3 -B deploy/import_anthropic.py`는 `~/.rolex/.env`에서 수동 API 키만 `~/.rolex/anthropic.key`로 복사합니다. 기존 파일은 덮어쓰지 않습니다. 시작 시 별도 Claude Code 프로필의 인증과 API 모델 목록을 확인합니다. 같은 OS 계정의 셸 도구는 키 파일에 접근할 수 있습니다.
 
 - 로컬 작업을 짧게 이어갈 때 직전 실행기의 웹 도구 설정을 유지합니다. 웹 검색이 필요하면 ‘웹 검색’이라고 적으세요. ROLEX가 실행한 Claude의 Bash 출력은 8,000자, Codex가 대화에 보관하는 개별 도구 결과는 2,400토큰을 한도로 설정합니다. 긴 출력에서 필요한 부분은 범위를 좁혀 다시 조회합니다. 자동 압축 기준은 모델별로 설정된 유효 컨텍스트의 75%입니다. Claude 구독·Anthropic API·예약 작업은 Claude Code의 압축 창에 비율을 지정합니다. Codex는 시작·재개 시 설정과 모델 목록에서 유효 한도를 계산합니다. 예를 들어 258,400토큰이면 193,800토큰입니다. 용량 정보가 없으면 턴 종료 시 75% 기준은 유지하고 턴 도중에는 Codex 기본값을 사용합니다. 요약 과정에서 세부 정보가 생략될 수 있습니다.
 
@@ -100,23 +100,23 @@
 
 ```bash
 cd ~/work/rolex-gateway
-python3 -B deploy/health.py --cron --legacy
+python3 -B deploy/health.py --cron --history
 python3 -B ~/.rolex/rolex_cron.py status
 systemctl --user list-timers 'rolex-cron*'
 systemctl --user status rolex.service rolex-keepalive.timer --no-pager
 journalctl --user -u rolex.service -n 40 --no-pager
-./bin/direct schedule-audit ~/.hermes
+systemctl --user status rolex-api.service rolex-env.service --no-pager
 python3 -B deploy/check_cron.py
-/usr/bin/python3 -I -B ~/.rolex/legacy_env.py verify
+/usr/bin/python3 -I -B ~/.rolex/rolex_env.py verify
 python3 -B deploy/members.py
 python3 -B deploy/menus.py
 ```
 
-`poll.ok`에서 현재 ROLEX의 PID와 마지막 정상 처리 시각을 확인합니다. 기본 점검은 수신기만 확인합니다. `--cron`은 타이머 활성화와 최근 작업 상태를, `--legacy`는 현재 Hermes의 API와 웹훅 연결만 남았는지 확인합니다. 상태 파일의 이전 프로세스가 남긴 연결 기록은 발행 PID로 구분합니다. `accepted`는 접수, `confirmed=true`는 모델 처리 확인, `telegram delivery confirmed`는 Telegram 응답 확인입니다. 인증 거절과 중복 여부를 별도로 기록합니다. 채팅에서 `/status`로 현재 수신기와 설정 모델, 대기 건수를 확인합니다. 이 명령은 모델을 호출하지 않습니다.
+`poll.ok`에서 현재 ROLEX의 PID와 마지막 정상 처리 시각을 확인합니다. 기본 점검은 수신기만 확인합니다. `--cron`은 타이머 활성화와 최근 작업 상태를, `--history`는 개인·연구 그룹 원본과 검색 색인에 실제 레코드가 있는지 확인합니다. `accepted`는 접수, `confirmed=true`는 모델 처리 확인, `telegram delivery confirmed`는 Telegram 응답 확인입니다. 인증 거절과 중복 여부를 별도로 기록합니다. 채팅에서 `/status`로 현재 수신기와 설정 모델, 대기 건수를 확인합니다. 이 명령은 모델을 호출하지 않습니다.
 
 `~/.rolex/research-team.json`에 등록된 Telegram ID만 공동연구 포럼에서 실행 권한을 갖습니다. 최초 등록 시에만 `deploy/members.py --enroll-current`가 현재 관리자 명단과 전체 인원, 사람과 봇 구성 및 신원을 확인한 뒤 파일을 새로 작성합니다. 인자 없이 실행하면 명단과 멤버십을 검증합니다. 이후 가입자는 자동 등록되지 않습니다. 설정 변경 시 서비스를 재시작하고 명령 메뉴는 `python3 -B deploy/menus.py --install`로 갱신합니다.
 
-운영 설정은 권한 0600인 `~/.rolex/telegram.json`과 `account-identities`에 있습니다. 전환 시점에 봇과 사용자 및 포럼을 검증해 등록했습니다. 기존 Hermes 환경 파일의 변경이 이 설정에 자동으로 반영되지 않습니다. 봇 토큰이나 허용 범위를 바꿀 때는 두 서비스의 설정을 함께 갱신합니다. 비밀 파일을 저장소에 추가하지 않습니다.
+운영 설정은 권한 0600인 `~/.rolex/telegram.json`과 `account-identities`에 있습니다. 전환 시점에 봇과 사용자 및 포럼을 검증해 등록했습니다. 봇 토큰과 허용 범위는 Telegram 설정에서 갱신합니다. Open WebUI 인증은 별도로 관리합니다. 비밀 파일을 저장소에 추가하지 않습니다.
 
 ## ROLEX 예약 작업
 
@@ -132,25 +132,38 @@ python3 -B deploy/menus.py
 
 - 실행기는 `~/.rolex/rolex_cron.py`이고 일정과 상태는 권한 0600의 `~/.rolex/cron/*.json`에 보관합니다. 작업별 `rolex-cron@<id>.timer`가 같은 ID의 서비스를 실행합니다. 작업 시작 전에 다음 시각을 저장하므로 실패 직후 같은 회차를 재실행하지 않습니다. 서버가 꺼져 여러 회차가 지났을 때는 한 번만 실행합니다.
 - Vaultwarden 세션 유지와 n4000 보고는 모델을 호출하지 않습니다. 백업과 OCI는 출력 해시가 달라진 경우에만 기존 프롬프트와 관측 결과를 Sonnet에 전달합니다. 토요일 Watchtower는 기존 고정 모델을 사용합니다. 예약 작업은 같은 기준의 계정 우선순위와 기존 잠금 파일을 사용합니다. 우선순위 캐시에는 계정 별칭과 만료 시각만 저장합니다. 150초가 지나거나 파일이 없으면 기존 순서대로 잠금이 가능한 계정을 고릅니다. 알림은 이전 대상에 보내고 빈 출력과 무음 표시는 생략합니다.
-- 최초 이관 도구 `deploy/migrate_cron.py`는 종료된 두 감시를 제외합니다. 이미 등록된 호스트에서는 재실행을 거부합니다. 이전 설정과 작업 백업은 `~/.local/share/rolex-backups/cron-*`에 있습니다. 작업을 복구할 때는 먼저 해당 ROLEX 타이머를 중지하고 실행 중인 서비스와 다음 시각을 확인합니다. 전체 설정을 덮어쓰면 이전 연동을 다시 켤 수 있습니다.
+- 일정의 운영본은 ROLEX 타이머와 작업별 JSON입니다. 한 작업을 복구할 때는 해당 타이머만 중지하고 실행 여부와 다음 시각을 확인합니다. 최초 이관 스크립트는 `archive/migration/`에 보관합니다.
 - `python3 -B deploy/test_rolex_cron.py`는 임시 상태와 모의 실행기를 사용합니다. 실제 월 비용 조회, 백업, 알림 발송을 하지 않습니다.
 - `awaiting-first-run`은 이관 전 성공 이력만 있는 상태입니다. `last_finished_at`은 ROLEX가 처리한 시각입니다. 새 실행은 `last_execution`에 명령·모델의 결과를, `last_delivery`에 `sent`, `silent`, `unconfirmed` 중 하나를 남깁니다. 발송 응답이 불명확하면 다음 실행을 앞당기지 않습니다.
 - `python3 -B deploy/check_cron.py`는 설치본의 시간·대상·스크립트 문법을 검사하고 임시 복사본으로 실행 성공·실패, 발송 실패, 중복 실행 방지와 감시 해시를 모의 검증합니다. 실제 백업과 전송은 정해진 일정에만 수행합니다.
 
-## 현재 운영 경계
+## Hermes 퇴역 후 운영
 
-| 구성 요소 | 운영 위치와 관리 방식 |
+2026년 12월 18일부터 이전 홈과 서비스 없이 재배포합니다. `hermes_rolex_bot`은 기존 Telegram 사용자 이름입니다. 배포 전에는 예전 서비스가 다시 실행돼 중복 수신하는지 검사합니다.
+
+| 구성 요소 | 관리 위치 |
 | --- | --- |
-| Telegram, 스킬, 대화 스타일, 기억 | `~/.rolex/direct`, `skills/`, `SOUL.md`, `memories/`. `deploy/seed_runtime.py`는 최초 누락 파일만 복사하며 이후 기존 파일을 유지합니다. |
-| 예약 스크립트 | 세션 유지, OCI 비용, n4000 보고는 `~/.rolex/scripts/`에서 실행합니다. 주간 백업은 IaC에서 관리하는 `~/.hermes/scripts/`의 백업 스크립트와 스냅샷 도구를 유지합니다. |
-| 기존 대화 이력 | ROLEX 검색은 로컬 색인을 사용합니다. 재색인과 이전 대화 호환 때문에 기존 Hermes DB를 유지합니다. |
-| Open WebUI와 웹훅 | `hermes-gateway.service`의 기본 실행기를 사용합니다. API는 Tailscale IPv4의 8642, 웹훅은 지정한 Docker 브리지의 8644에 바인딩합니다. 이 서비스의 Python과 도구, 설정, 상태 파일 및 기존 비밀 저장 경로가 여전히 필요합니다. |
+| Telegram | `rolex.service`, `~/.rolex/direct`, `rolex.db` |
+| 스타일·장기 기억·스킬 | `~/.rolex/SOUL.md`, `memories/`, `skills/` |
+| 예약 작업 | `~/.rolex/cron/`, `scripts/`. 주간 백업 스크립트와 스냅샷 도구는 IaC의 `playbooks/backup_job.yml`에서 배포합니다. |
+| 대화 원본 | `~/.rolex/history/state.db`, `history/profiles/research-library-617/state.db` 및 세션 정보. 검색에는 `archive-v1.db`를 사용합니다. |
+| 이전 자료 | `history/original-skills/`, `history/skills_archive/`, `history/original-scripts/`, `history/original-memories/`와 프로필별 사본은 과거 자료로 보관합니다. |
+| 인증·설치 도구 | `~/.rolex/secrets/`, `~/.rolex/tools/`, `rolex-env.service` |
+| Open WebUI | `rolex-api.service`, `~/.rolex/api-routes.json`과 현재 Codex 계정 모델 목록 |
 
-### 호환 서비스 환경 파일
+### 환경과 복구
 
-`10-bitwarden-env.conf`는 시작 전에 Vaultwarden 원본을 읽어 사용자 tmpfs의 비공개 파일을 갱신합니다. `~/.hermes/.env`는 그 파일을 가리키며 파일 권한은 0600입니다. API 주소는 이 서버의 Tailscale IPv4로 제한합니다. 로컬 설정과 실제 주소가 달라지면 확인 후 설정을 수정하세요. 기존 `hermes-env-encode`와 Base64 백업은 사용하지 않습니다.
+`rolex-env.service`가 시작할 때 Vaultwarden의 기존 항목 `Hermes .env`에서 값을 읽어 사용자 tmpfs의 비공개 파일을 갱신합니다. `~/.rolex/.env`는 권한 0600 파일을 가리킵니다. 조회 실패 시 `~/.local/share/rolex-backups/rolex-env.enc`를 사용합니다. 키 `~/.config/rolex/compat-env.key`는 같은 OS 계정으로 읽을 수 있습니다. 복구 키와 암호문은 따로 보호하세요. 수동 갱신 시 `systemctl --user restart rolex-env.service`를 실행하고 변경을 반영할 API를 재시작하세요.
 
-Vaultwarden 조회가 실패하면 `~/.local/share/rolex-backups/compat-env.enc`를 읽습니다. 복구 키는 `~/.config/rolex/compat-env.key`입니다. 키와 암호문을 함께 공개하거나 저장소에 올리지 마세요. 같은 OS 계정은 실행 중인 파일과 복구 키에 접근할 수 있습니다. `deploy/install_compat.py`는 기존 설치를 한 번만 전환하는 도구입니다. 새 호스트에서는 기존 설정과 지원되는 배포 환경을 먼저 확인하세요.
+주간 백업은 설정·기억·스킬·예약 도구와 DB를 분리합니다. `arm-rolex.tar.gz`에는 허용한 디렉터리만 넣고 `arm-rolex-state.tar.gz`에는 온라인 SQLite 백업을 넣습니다. 인증 파일과 CLI 계정은 설정 묶음에 포함하지 않습니다. 이전 설정·인증 정보는 로컬의 `~/.rolex/history/settings.tar.gz.enc`로 보존합니다. 데이터와 인증 파일을 저장소에 커밋하지 마세요.
+
+### Open WebUI
+
+Tailscale IPv4의 8642에서 `GET /health`, Bearer 인증을 사용하는 `GET /v1/models`와 `POST /v1/chat/completions`를 제공합니다. 텍스트 대화의 일반 응답과 SSE 스트리밍을 지원합니다. Telegram 세션, 파일 처리, 도구 실행 권한과 분리합니다. 다른 API, 이미지 입력 및 웹훅은 제공하지 않습니다. 모델별 기능과 출력 속도는 실행기에 따라 다릅니다.
+
+프로필은 기존 모델 별칭을 가져옵니다. Codex는 계정에 노출되는 모델을 읽고 이전 모델을 다른 모델로 자동 치환하지 않습니다. Claude 구독은 예약 작업과 계정 선택 및 잠금을 공유합니다. 수동 API 키와 외부 공급자는 해당 경로를 선택할 때만 사용합니다.
+
+API 소스는 `deploy/rolex_api.py`입니다. 배포 후 변경된 API 코드를 반영할 때는 기존 요청을 확인하고 `systemctl --user restart rolex-api.service`를 사용합니다. Telegram의 `/restart`는 텔레그램 수신기만 재시작합니다. Uptime Kuma의 일반 알림과 모니터는 유지하며, 자동 복구와 8644 리스너는 폐기했습니다.
 
 ## 테스트와 빌드
 
@@ -198,7 +211,7 @@ Telegram 실행기 백업은 `~/.local/share/rolex-backups/direct-20261217` 아�
 
 ## 스킬과 자동 참고자료
 
-- `deploy/import_skills.py`는 최초 한 번 기본 프로필과 공동연구 프로필의 활성 스킬 디렉터리 175개를 `~/.rolex/skills`로 복사합니다. 보관본과 백업은 제외합니다. 이후 스킬 변경은 ROLEX 경로에서 관리합니다. 새 경로를 추가하면 다음 모델 요청 때 직접 호출 목록에 들어갑니다.
+- 두 프로필에서 이관한 175개와 ROLEX 전용 2개가 등록돼 있습니다. 과거 Hermes 전용 7개 항목에는 현재 대체 절차와 원본 위치를 표시합니다. 수정은 `~/.rolex/skills/`에서 합니다. 새 경로는 다음 모델 요청부터 직접 호출 목록에 들어갑니다.
 - 스킬을 직접 호출하려면 첫 줄에 `/skill 분류/이름`, 다음 줄에 작업 내용을 적습니다. 분류가 없는 스킬은 이름만 사용합니다. `::섹션명`으로 특정 절을 지정할 수 있습니다. 운영 프로필은 최대 256KiB인 원문에서 본문을 읽습니다. 4,000자를 초과하면 기본으로 목차와 주요 지침, 작업 관련 절을 선별하며 필요한 절은 원본에서 추가로 읽습니다. 전체 본문을 요청할 때는 이름 뒤에 `::*`를 붙입니다. 스킬에 포함된 외부 서비스와 도구의 동작은 별도로 확인해야 합니다.
 - `ROLEX_SKILLS_TEST=yes go test -count=1 -run TestInstalledSkillInventory ./cmd/rolex`가 설치된 스킬을 읽기 전용으로 검사합니다. `python3 -B deploy/test_topic.py`는 임시 데이터베이스에서 토픽 조회를 검증합니다. `ROLEX_TOPIC_TEST=yes go test -count=1 -run TestPeerNative ./cmd/rolex`는 모의 발언을 실제 Claude와 Codex에 전달하며 Telegram으로 발송하지 않습니다.
 
