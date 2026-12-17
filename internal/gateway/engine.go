@@ -28,6 +28,7 @@ type run struct {
 type Factory func(store.Turn) (session.Stream, error)
 type Sender func(context.Context, store.Delivery) (int64, error)
 type Engine struct {
+	PeerActive func(context.Context, telegram.Scope) bool
 	routing    bool
 	codex      codex.Config
 	harness    *harness
@@ -126,7 +127,7 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 		in.Reply += "\nYOLO 기본 · 셸 실행 · 파일 읽기 및 수정"
 	}
 	if in.Command == "/status" && in.Reply != "" && g.yolo && in.Scope.Access == "research-owner" {
-		in.Reply += "\nResearch Library 617 · 같은 토픽의 이전 답변과 연구 스킬 · 최종 답변 공개"
+		in.Reply += "\nResearch Library 617 · 발신자별 대화와 모델 · 로컬 노트 및 스킬 · 최종 답변 공개"
 	}
 	if in.Command == "/status" && in.Reply != "" && g.harness != nil && in.Scope.Profile == "main" {
 		in.Reply += "\n로컬 자료 검색 · 기존 대화, 스킬, 홈랩 문서"

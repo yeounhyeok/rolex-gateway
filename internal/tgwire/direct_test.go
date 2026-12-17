@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"rolex/internal/telegram"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +51,26 @@ func TestForumMembership(t *testing.T) {
 		})
 		if c.PrivateForum(-1, 42)(bounded(t)) != cse.expected {
 			t.Fatal("unexpected audience")
+		}
+	}
+}
+
+func TestMemberGuard(t *testing.T) {
+	for _, tc := range []struct {
+		status     string
+		bot, allow bool
+	}{{"member", true, true}, {"creator", true, true}, {"member", false, false}, {"left", true, false}, {"kicked", true, false}} {
+		c := local(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":43,"is_bot":%t}}}`, tc.status, tc.bot)
+		})
+		guard := c.MemberGuard(-11, map[int64]bool{43: true})
+		s := telegram.Scope{Kind: "topic", Chat: -11, Sender: 43}
+		if guard(bounded(t), s) != tc.allow {
+			t.Fatal(tc)
+		}
+		s.Sender = 44
+		if guard(bounded(t), s) {
+			t.Fatal("unknown sender")
 		}
 	}
 }

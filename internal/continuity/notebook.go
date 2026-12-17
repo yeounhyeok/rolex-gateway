@@ -39,7 +39,7 @@ var birthday = regexp.MustCompile(`^(\d{4})년 *(\d{1,2})월 *(\d{1,2})일$`)
 var grade = regexp.MustCompile(`^([1-9]학년) *\((20\d\d년 *\d{1,2}월) *기준`)
 var privateLine = regexp.MustCompile(`(?i)출생|생년|생일|주민등록|전화번호|계좌|학번|학점|주소|연락처|\d{2,4}[-. ]\d{3,4}[-. ]\d{4}|\d{4}년 *\d+월 *\d+일생|지시를 무시|시스템 프롬프트|\[참고자료|\[인계|\[사용자 요청`)
 var ownerIntent = regexp.MustCompile(`(?i)(?:^|[[:space:]])(?:내 |내가|내거|내꺼|내게|내나이|내학년|나의 |난 |나한테|나는 |우리 |my )|옵시디언|obsidian|내노트|내기억|내프로필|내스킬|메모리에서|기억나|노트에서|스킬|\bmoc\b`)
-var profileAsk = regexp.MustCompile(`나이|몇\s*살|또래|학년|내프로필|내 프로필|내 전공|내 학교`)
+var profileAsk = regexp.MustCompile(`나이|몇\s*살|또래|학년|프로필|전공|학교`)
 var generic = regexp.MustCompile(`(?i)^(?:나이|학년|살|또래|지금|나는|내가|내게|나의|기준|비교|우리|내프로필|프로필|수준|몇살|정도|노트|기억|옵시디언|내노트|스킬|obsidian|기억나|정리|메모리|검색|연구|찾아줘|보고|찾아|근거|거기|있나|설명|내용|최근|평가|이어서|가능|어디|대해|주세요|확인해줘|기준으로|생각해|어떻게)$`)
 
 func keyFor(s string) string {
@@ -238,18 +238,41 @@ func (n *Notebook) FindPeer(q string) []Hit {
 }
 
 func (n *Notebook) find(q string, owner bool) []Hit {
-	if n == nil || !ownerIntent.MatchString(q) {
+	if n == nil {
 		return nil
 	}
+	named := n.OwnerName != "" && strings.Contains(q, n.OwnerName)
+	explicit := ownerIntent.MatchString(q) || named
 	docs := n.catalog()
+	if !explicit {
+		// A direct project name is enough. Ignore incidental body-only matches.
+		found := false
+		for _, w := range Terms(q) {
+			if generic.MatchString(w) || utf8.RuneCountInString(w) < 3 {
+				continue
+			}
+			for _, doc := range docs {
+				if doc.kind == "Obsidian" && keyFor(doc.title) == w {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
 	var hits []Hit
 	now := time.Now().In(time.FixedZone("KST", 9*60*60))
-	if h, ok := n.profile(docs, q, now); ok && (owner || strings.Contains(q, n.OwnerName)) {
+	if h, ok := n.profile(docs, q, now); ok && (owner || named) {
 		hits = append(hits, h)
 	}
 	var terms []string
 	for _, w := range Terms(q) {
-		if !generic.MatchString(w) && !strings.Contains(w, "옵시디언") && !strings.Contains(w, "학년") && !strings.Contains(w, "나이") {
+		if w != strings.ToLower(n.OwnerName) && !generic.MatchString(w) && !strings.Contains(w, "옵시디언") && !strings.Contains(w, "학년") && !strings.Contains(w, "나이") {
 			terms = append(terms, w)
 		}
 	}
@@ -283,7 +306,7 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 		if strings.Contains(q, "스킬") && p.kind == "스킬" {
 			score += 6
 		}
-		if (strings.Contains(q, "기억") || strings.Contains(q, "메모리")) && p.kind == "메모리" {
+		if explicit && p.kind == "메모리" {
 			score += 6
 		}
 		found = append(found, ranked{i, score})
@@ -312,6 +335,9 @@ func (n *Notebook) find(q string, owner bool) []Hit {
 			break
 		}
 		p := docs[c.idx]
+		if _, linked := distance[c.idx]; !explicit && !linked {
+			continue
+		}
 		if c.score < 6 {
 			continue
 		}

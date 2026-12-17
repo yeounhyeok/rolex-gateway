@@ -2,14 +2,9 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"rolex/internal/telegram"
 )
 
-func (s *Store) Research(id int64, raw json.RawMessage) error {
-	_, e := s.db.Exec("INSERT INTO research_queue(uid,payload) VALUES(?,?) ON CONFLICT(uid) DO NOTHING", id, string(raw))
-	return e
-}
 func (s *Store) Seen(bot string, uid int64) (bool, error) {
 	var ok bool
 	e := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE bot=? AND uid=?)", bot, uid).Scan(&ok)
@@ -57,4 +52,34 @@ func (s *Store) ResearchSeen(id int64) (bool, error) {
 	var ok bool
 	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM research_queue WHERE uid=?)", id).Scan(&ok)
 	return ok, err
+}
+
+// Only the serialized Telegram intake calls this. Bound autonomous chains
+// across senders and restarts, even when two bots keep tagging each other.
+func (s *Store) BotTurnAllowed(scope telegram.Scope, peers map[int64]bool) (bool, error) {
+	if !peers[scope.Sender] || scope.Kind != "topic" {
+		return false, nil
+	}
+	rows, err := s.db.Query(`SELECT json_extract(scope,'$.Sender'),unixepoch()-created FROM inbox
+	WHERE bot=? AND json_extract(nullif(scope,''),'$.Chat')=? AND json_extract(nullif(scope,''),'$.Thread')=?
+	ORDER BY seq DESC LIMIT 3`, scope.Bot, scope.Chat, scope.Thread)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id, age int64
+		if err = rows.Scan(&id, &age); err != nil {
+			return false, err
+		}
+		if !peers[id] {
+			break
+		}
+		if age < 8 || id == scope.Sender && age < 25 {
+			return false, nil
+		}
+		count++
+	}
+	return count < 3, rows.Err()
 }

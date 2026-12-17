@@ -45,6 +45,7 @@ sid=a[-1]
 for raw in sys.stdin:
  msg=json.loads(raw)
  assert msg['session_id']==sid
+ if 'Orchid' in str(msg):assert 'Orchid local-only evidence' in str(msg)
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
  if "stream fixture" in str(msg):
   print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))
@@ -63,7 +64,7 @@ for raw in sys.stdin:
 	ctx := context.Background()
 	pair, _, e := claude.PairStatus(ctx, root, bin)
 	must(e)
-	cfg := relayConfig{Owner: 42, Group: -10, Research: -11, BotID: 100, Since: 1, Topics: []int64{1}, Cutover: 2}
+	cfg := relayConfig{ResearchMembers: map[int64]bool{44: false, 45: true}, Owner: 42, Group: -10, Research: -11, BotID: 100, Since: 1, Topics: []int64{1}, Cutover: 2}
 	p, owner, topics, e := cfg.scopes()
 	must(e)
 	for _, name := range []string{"USER.md", "MEMORY.md"} {
@@ -81,7 +82,11 @@ for raw in sys.stdin:
 	guard := func(chat int64) func(context.Context) bool {
 		return func(context.Context) bool { checks[chat]++; return true }
 	}
-	must(g.AttachHarness(&continuity.Library{}, topics, map[int64]func(context.Context) bool{-10: guard(-10), -11: guard(-11)}))
+	vault := filepath.Join(dir, "notebook")
+	must(os.Mkdir(vault, 0700))
+	must(os.WriteFile(filepath.Join(vault, "Orchid.md"), []byte("Orchid local-only evidence"), 0600))
+	g.PeerActive = func(_ context.Context, s telegram.Scope) bool { return s.Sender == 44 || s.Sender == 45 }
+	must(g.AttachHarness(&continuity.Library{Notes: &continuity.Notebook{Vault: vault}}, topics, map[int64]func(context.Context) bool{-10: guard(-10), -11: guard(-11)}))
 	must(g.EnableRouting(codex.Config{Default: "gpt-test", Models: []string{"gpt-test"}}))
 	i := intake{cfg, db, g, func() {}}
 	uid := int64(0)
@@ -108,12 +113,12 @@ for raw in sys.stdin:
 	msg.Entities = []telegram.Entity{{Type: "mention", Length: len(relayName) + 1}}
 	other := msg
 	other.From.ID = 43
-	if a, b := send(other); a || !b {
+	if a, b := send(other); a || b {
 		t.Fatal("non-owner route")
 	}
 	other = msg
 	other.From.Bot = true
-	if a, b := send(other); a || !b {
+	if a, b := send(other); a || b {
 		t.Fatal("bot route")
 	}
 	other = msg
@@ -136,7 +141,7 @@ for raw in sys.stdin:
 		}
 		var body string
 		must(g.Deliver(ctx, func(_ context.Context, d store.Delivery) (int64, error) {
-			if d.Scope.Chat != m.Chat.ID || d.Scope.Thread != m.Thread || d.Scope.Sender != 42 {
+			if d.Scope.Chat != m.Chat.ID || d.Scope.Thread != m.Thread || d.Scope.Sender != m.From.ID {
 				t.Fatal("destination")
 			}
 			body = d.Body
@@ -214,6 +219,54 @@ for raw in sys.stdin:
 	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))
 	must(<-end)
 	must(g.Deliver(ctx, func(context.Context, store.Delivery) (int64, error) { return 899, nil }))
+	personal := msg
+	personal.Text = "@" + relayName + " 옵시디언 Orchid"
+	out(personal, false)
+	member := msg
+	member.From = telegram.User{ID: 44}
+	member.Text = "@" + relayName + " 옵시디언 Orchid"
+	peerSession := out(member, false)
+	if peerSession == first {
+		t.Fatal("member resumed owner session")
+	}
+	bot := member
+	bot.From = telegram.User{ID: 45, Bot: true}
+	if got := out(bot, false); got == peerSession || got == first {
+		t.Fatal("bot session collision")
+	}
+	if a, b := send(bot); !a || b {
+		t.Fatal("expected durable loop suppression")
+	}
+	if _, err := db.Claim(p); err == nil {
+		t.Fatal("bot loop")
+	}
+	for _, invalid := range []telegram.User{{ID: 45}, {ID: 44, Bot: true}, {ID: 100, Bot: true}} {
+		member.From = invalid
+		if a, b := send(member); a || b {
+			t.Fatal("actor type mismatch")
+		}
+	}
+	member.From = telegram.User{ID: 44}
+	member.Text = "/model gpt-test"
+	if !strings.Contains(out(member, true), "gpt-test") {
+		t.Fatal("member codex switch")
+	}
+	if !strings.Contains(out(member, true), "사용 중") {
+		t.Fatal("member codex selection lost")
+	}
+	checkOwner := msg
+	checkOwner.Text = "/status"
+	if strings.Contains(out(checkOwner, true), "gpt-test") {
+		t.Fatal("member changed owner model")
+	}
+	member.Chat.ID = -10
+	if a, b := send(member); a || b {
+		t.Fatal("cross-group member grant")
+	}
+	member.Chat = telegram.Chat{ID: 44, Type: "private"}
+	if a, b := send(member); a || b {
+		t.Fatal("member accessed DM")
+	}
 	msg.Entities = nil
 	msg.Chat.ID = -10
 	msg.Text = "same numeric topic"

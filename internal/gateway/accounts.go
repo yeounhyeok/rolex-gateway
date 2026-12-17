@@ -38,7 +38,7 @@ func NewOwnerAgent(db *store.Store, policy func() telegram.Policy, profile conti
 func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity.Profile, pair claude.Pair, model string, quota Quota, yolo bool) (*Engine, error) {
 	var self *Engine
 	g, e := newDual(db, policy, profile, pair, model, quota, func(t store.Turn, prompt string) (session.Stream, error) {
-		if t.Scope.Sender != profile.Owner.Sender || !policy().Allows(t.Scope, true) {
+		if (t.Scope.Sender != profile.Owner.Sender && !(yolo && policy().Peer(t.Scope))) || !policy().Allows(t.Scope, true) {
 			return nil, telegram.Denied
 		}
 		m := model
@@ -85,7 +85,7 @@ func newDual(db *store.Store, policy func() telegram.Policy, profile continuity.
 	})
 	g.admit = func(s telegram.Scope) bool {
 		_, ok := profile.Prompt(s)
-		return ok && s.Bot == profile.Owner.Bot && s.Sender == profile.Owner.Sender
+		return ok && s.Bot == profile.Owner.Bot && (s.Sender == profile.Owner.Sender || g.yolo && policy().Peer(s))
 	}
 	g.attach(profile)
 	g.dual(profile.Owner, pair.IDs, quota)
@@ -94,7 +94,7 @@ func newDual(db *store.Store, policy func() telegram.Policy, profile continuity.
 func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota) {
 	prepare := g.prepare
 	g.prepare = func(t *store.Turn) error {
-		if t.Scope.Sender != owner.Sender || t.Scope.Bot != owner.Bot {
+		if (t.Scope.Sender != owner.Sender && !(g.yolo && g.policy().Peer(t.Scope))) || t.Scope.Bot != owner.Bot {
 			return telegram.Denied
 		}
 		if prepare != nil {

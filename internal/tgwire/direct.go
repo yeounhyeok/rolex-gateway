@@ -149,3 +149,31 @@ func (c *Client) forumGuard(group, owner int64, private bool) func(context.Conte
 		return true
 	}
 }
+
+// MemberGuard checks a pinned ID and its account type before using a peer grant.
+func (c *Client) MemberGuard(group int64, peers map[int64]bool) func(context.Context, telegram.Scope) bool {
+	var mu sync.Mutex
+	until := make(map[int64]time.Time)
+	return func(ctx context.Context, s telegram.Scope) bool {
+		bot, ok := peers[s.Sender]
+		if !ok || s.Chat != group || s.Kind != "topic" {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Now().Before(until[s.Sender]) {
+			return true
+		}
+		sub, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var r struct {
+			Status string
+			User   telegram.User
+		}
+		if c.post(sub, "getChatMember", map[string]int64{"chat_id": group, "user_id": s.Sender}, &r) != nil || r.User.ID != s.Sender || r.User.Bot != bot || (r.Status != "member" && r.Status != "administrator" && r.Status != "creator") {
+			return false
+		}
+		until[s.Sender] = time.Now().Add(12 * time.Second)
+		return true
+	}
+}

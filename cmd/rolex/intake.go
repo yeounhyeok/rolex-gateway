@@ -20,16 +20,20 @@ type intake struct {
 	wake   func()
 }
 
-func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
+func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 	if u.ID == nil {
 		return telegram.Denied
 	}
 	m := u.Message
 	shared := u.ChatID() == i.c.Research && i.c.Research < 0
-	if m == nil || m.From.ID != i.c.Owner || m.From.Bot || m.SenderChat != nil || m.Business != "" {
-		if shared {
-			return i.db.Research(*u.ID, raw)
+	if m == nil || m.From.ID == i.c.BotID || m.SenderChat != nil || m.Business != "" {
+		return nil
+	}
+	if m.From.ID == i.c.Owner {
+		if m.From.Bot {
+			return nil
 		}
+	} else if isBot, enrolled := i.c.ResearchMembers[m.From.ID]; !shared || !enrolled || isBot != m.From.Bot {
 		return nil
 	}
 	if m.Date < i.c.Since || m.Date > time.Now().Unix()+60 || len(m.ForwardOrigin) != 0 || m.ViaBot != nil {
@@ -52,7 +56,7 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 		text := strings.TrimSpace(m.Text)
 		if strings.HasPrefix(text, "/") {
 			_, name, directed := strings.Cut(strings.Fields(text)[0], "@")
-			if directed && !strings.EqualFold(name, relayName) {
+			if m.From.Bot && !directed || directed && !strings.EqualFold(name, relayName) {
 				return nil
 			}
 		} else if !m.AddressedTo(relayName, i.c.BotID) {
@@ -76,6 +80,16 @@ func (i intake) accept(u tgwire.Incoming, raw json.RawMessage) error {
 	}
 	if seen, err := i.db.Seen(p.Bot, *u.ID); err != nil || seen {
 		return err
+	}
+	if m.From.Bot {
+		ok, e := i.db.BotTurnAllowed(scope.Scope, i.c.ResearchMembers)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			_, e = i.db.Ignore(p.Bot, *u.ID)
+			return e
+		}
 	}
 	var file *telegram.File
 	if n := len(m.Photo); n > 0 {
@@ -176,7 +190,8 @@ func (i intake) direct(ctx context.Context, wire pickerWire, u tgwire.Incoming, 
 	}
 	sub, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	if q.From.ID != i.c.Owner || q.From.Bot {
+	_, peer := i.c.ResearchMembers[q.From.ID]
+	if q.From.Bot || q.From.ID != i.c.Owner && (!peer || q.Message == nil || q.Message.Chat.ID != i.c.Research) {
 		_ = wire.AnswerButton(sub, q.ID, "이 메뉴는 요청한 계정만 사용할 수 있습니다.")
 		return nil
 	}

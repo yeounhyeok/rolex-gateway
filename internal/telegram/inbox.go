@@ -56,6 +56,7 @@ type Update struct {
 type Rule struct {
 	Profile, Workspace, Access string
 	Users, Admins              map[int64]bool
+	PeerBots                   map[int64]bool // enrolled group actors, with expected Telegram is_bot value
 	Members, Free, Private     bool
 	Since                      int64
 	OnlyThread                 int64 // zero for existing rules; positive restricts to one forum topic
@@ -66,6 +67,7 @@ type Policy struct {
 	Chats map[int64]Rule
 }
 type Scope struct {
+	Enrolled                              bool `json:"enrolled,omitempty"`
 	Bot, Profile, Workspace, Access, Kind string
 	Chat, Thread, Sender                  int64
 }
@@ -111,16 +113,24 @@ func (m *Message) AddressedTo(bot string, id int64) bool {
 func (p Policy) Admit(u Update) (Input, error) {
 	var in Input
 	m := u.Message
-	if m == nil || u.ID < 0 || m.ID <= 0 || m.From.Bot || m.From.ID <= 0 || m.SenderChat != nil || m.Business != "" || p.Bot == "" || p.BotID <= 0 || strings.TrimSpace(m.Text) == "" {
+	if m == nil || u.ID < 0 || m.ID <= 0 || m.From.ID == p.BotID || m.From.ID <= 0 || m.SenderChat != nil || m.Business != "" || p.Bot == "" || p.BotID <= 0 || strings.TrimSpace(m.Text) == "" {
 		return in, Denied
 	}
 	r, ok := p.Chats[m.Chat.ID]
 	dm := m.Chat.Type == "private"
 	sender := m.From.ID
+	if isBot, peer := r.PeerBots[sender]; peer {
+		if dm || !m.Chat.Forum || m.From.Bot != isBot || !r.Users[sender] || !r.Admins[sender] {
+			return in, Denied
+		}
+	} else if m.From.Bot {
+		return in, Denied
+	}
 	if !ok || (r.Since > 0 && m.Date < r.Since) || r.Private != dm || r.Profile == "" || r.Workspace == "" || r.Access == "" || (!r.Users[sender] && (dm || !r.Members)) {
 		return in, Denied
 	}
-	s := Scope{Bot: p.Bot, Profile: r.Profile, Workspace: r.Workspace, Access: r.Access, Chat: m.Chat.ID, Sender: sender}
+	_, enrolled := r.PeerBots[sender]
+	s := Scope{Enrolled: enrolled, Bot: p.Bot, Profile: r.Profile, Workspace: r.Workspace, Access: r.Access, Chat: m.Chat.ID, Sender: sender}
 	switch {
 	case dm:
 		if sender != m.Chat.ID || m.Topic || m.Thread != 0 {

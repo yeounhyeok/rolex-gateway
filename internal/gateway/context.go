@@ -34,7 +34,8 @@ func (g *Engine) attach(profile continuity.Profile) {
 			}
 			items = append(items, skill)
 			t.Text = task
-		} else if t.Scope.Kind == "dm" {
+		} else if t.Scope.Kind == "dm" && (g.harness == nil || g.harness.lib.Notes == nil || !g.yolo) {
+			// The live notebook already indexes both memory files for every chat.
 			var e error
 			items, e = profile.Memory(t.Scope, t.Text)
 			if e != nil {

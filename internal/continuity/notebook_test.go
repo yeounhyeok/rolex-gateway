@@ -34,6 +34,12 @@ func TestProfileFields(t *testing.T) {
 	if got := n.Find("내 학년"); len(got) != 1 || strings.Contains(got[0].Text, "나이") {
 		t.Fatal("unrequested age", got)
 	}
+	if got := n.FindPeer("테스터 학년"); len(got) != 1 || !strings.Contains(got[0].Text, "3학년") {
+		t.Fatal("named owner", got)
+	}
+	if got := n.FindPeer("내 학년"); len(got) != 0 {
+		t.Fatal("caller is not owner", got)
+	}
 	if n.Find("오늘 날씨") != nil {
 		t.Fatal("generic query")
 	}
@@ -59,6 +65,9 @@ func TestNotebookLinksAndBoundaries(t *testing.T) {
 	w("other.md", "neon private")
 	if e := os.Symlink(filepath.Join(filepath.Dir(n.Vault), "other.md"), filepath.Join(n.Vault, "Orchid-neon.md")); e != nil {
 		t.Fatal(e)
+	}
+	if got := n.FindPeer("Orchid neon"); len(got) != 1 || got[0].Text != "neon deployment uses four cards" {
+		t.Fatal("named project", got)
 	}
 	h := n.Find("옵시디언 Orchid neon")
 	if len(h) != 1 || h[0].Text != "neon deployment uses four cards" {
