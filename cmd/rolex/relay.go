@@ -319,24 +319,12 @@ func relay() error {
 					d.Body = menu.Text
 					return wire.SendWithKeys(ctx, d, menu.Keys)
 				}
-				if l := g.LiveFor(d.Seq); l != nil && d.Command == "" && d.Job == 0 {
-					tools := l.View().Tools
-					if d.Scope.Access == "research-owner" {
-						tools = publicTools(tools)
+				if id := finishLive(ctx, g, wire, &d); id > 0 {
+					fmt.Fprintln(os.Stderr, "telegram delivery confirmed")
+					if e := db.ObserveAnswer(d, id); e != nil {
+						fmt.Fprintln(os.Stderr, "topic answer cache failed")
 					}
-					if l.Msg > 0 && l.Scope == d.Scope && l.Source == d.Source {
-						if err := wire.Edit(ctx, d.Scope, l.Msg, finalText(header(tools)+d.Body, d.ModelLabel)); err != nil {
-							fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)
-						} else {
-							g.LiveDrop(d.Seq)
-							fmt.Fprintln(os.Stderr, "telegram delivery confirmed")
-							if e := db.ObserveAnswer(d, l.Msg); e != nil {
-								fmt.Fprintln(os.Stderr, "topic answer cache failed")
-							}
-							return l.Msg, nil
-						}
-					}
-					g.LiveDrop(d.Seq)
+					return id, nil
 				}
 				d.Body = finalText(d.Body, d.ModelLabel)
 				id, err := wire.Send(ctx, d)

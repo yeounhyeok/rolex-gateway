@@ -3,12 +3,14 @@ package gateway
 import (
 	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
+	"rolex/internal/store"
 	"testing"
+	"time"
 )
 
 func TestLiveAccumulates(t *testing.T) {
 	g := &Engine{live: map[int64]*Live{}}
-	l := g.startLive(5, 9, g.scopeForTest())
+	l := g.startLive(store.Turn{Seq: 5, Source: 9, Scope: g.scopeForTest()}, time.Now())
 	l.add("앞")
 	l.add(claude.ToolMark + "🔧 Bash: ls")
 	l.add("뒤")
@@ -36,7 +38,7 @@ func TestLiveAccumulates(t *testing.T) {
 	if g.LiveFor(5) != nil {
 		t.Fatal("not dropped")
 	}
-	if (&Engine{}).startLive(1, 1, g.scopeForTest()) != nil {
+	if (&Engine{}).startLive(store.Turn{Seq: 1, Source: 1, Scope: g.scopeForTest()}, time.Now()) != nil {
 		t.Fatal("live must stay off by default")
 	}
 }

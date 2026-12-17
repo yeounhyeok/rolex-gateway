@@ -51,6 +51,16 @@ for raw in sys.stdin:
   assert 'passive-human' in str(msg) and 'passive-bot' in str(msg) and 'other-topic-ignored' not in str(msg)
  if 'Orchid' in current:assert 'Orchid local-only evidence' in str(msg)
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
+ if "background fixture" in current:
+  import time
+  for _ in range(17):
+   print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))
+  text="후속 검증을 진행합니다."
+  print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text=text)))))
+  print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="text",text=text)]))),flush=True)
+  for _ in range(150):
+   if os.path.exists(home+"/background-released"):break
+   time.sleep(.03)
  if "stream fixture" in current:
   import time
   print(json.dumps(dict(type="system",subtype="status",status="compacting",session_id=sid)),flush=True)
@@ -298,7 +308,8 @@ for raw in sys.stdin:
 	}
 	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))
 	must(<-end)
-	must(g.Deliver(ctx, func(context.Context, store.Delivery) (int64, error) { return 899, nil }))
+	must(g.Deliver(ctx, func(ctx context.Context, d store.Delivery) (int64, error) { return finishLive(ctx, g, &wire, &d), nil }))
+	checkLiveHandoff(t, ctx, dir, g, db, owner, topics, preview)
 	personal := msg
 	personal.Text = "@" + relayName + " 옵시디언 Orchid"
 	out(personal, false)

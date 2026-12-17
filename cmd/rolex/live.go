@@ -137,12 +137,22 @@ func liveProgress(v gateway.LiveView, now time.Time) string {
 			body = strings.TrimSuffix(body, " ▍")
 		}
 	}
-	if elapsed := now.Sub(v.Started); elapsed >= liveHeartbeat {
-		label := "작업 중"
-		if v.Note != "" {
-			label = "대기 중"
+	if v.Job > 0 {
+		phase := "실행 중"
+		if v.Followup {
+			phase = "백그라운드 후속 처리"
 		}
-		body += fmt.Sprintf("\n\n⏱ %s · 총 %s", label, elapsed.Truncate(time.Second))
+		body = fmt.Sprintf("작업 #%d · %s\n\n%s", v.Job, phase, body)
+	}
+	if elapsed := now.Sub(v.Started); elapsed >= liveHeartbeat || v.Job > 0 {
+		label := "작업 중 · "
+		if v.Job > 0 {
+			label = ""
+		}
+		if v.Note != "" {
+			label = "대기 중 · "
+		}
+		body += fmt.Sprintf("\n\n⏱ %s총 %s", label, elapsed.Truncate(time.Second))
 		if !v.LastTool.IsZero() && v.Note == "" {
 			ago := max(time.Duration(0), now.Sub(v.LastTool)).Truncate(time.Second)
 			if ago == 0 {
@@ -185,7 +195,7 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 			}
 		case l.Msg == 0:
 			body := liveProgress(v, now)
-			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Body: body, ProgressID: 1})
+			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Seq: l.Seq, Job: l.Job, Body: body, ProgressID: 1})
 			if err != nil || id <= 0 {
 				fmt.Fprintln(os.Stderr, "relay live placeholder failed:", err)
 				g.LiveDrop(l.Seq)
@@ -217,6 +227,46 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 			}
 		}
 	}
+}
+
+// Finish the exact preview for this turn. Keep the same summary on the
+// outbox send path when the turn finished before its first edit or editing fails.
+func finishLive(ctx context.Context, g *gateway.Engine, wire liveWire, d *store.Delivery) int64 {
+	if d.ProgressID != 0 {
+		return 0
+	}
+	l := g.LiveFor(d.Seq)
+	if l == nil || l.Job != d.Job || l.Scope != d.Scope || l.Source != d.Source {
+		return 0
+	}
+	defer g.LiveDrop(d.Seq)
+	v := l.View()
+	if d.Scope.Access == "research-owner" {
+		v.Tools = publicTools(v.Tools)
+	}
+	prefix := header(v.Tools)
+	if v.Job > 0 {
+		end := v.Done
+		if end.IsZero() {
+			end = time.Now()
+		}
+		phase := "작업 시간"
+		if v.Followup {
+			phase = "후속 처리"
+		}
+		prefix += fmt.Sprintf("⏱ %s %s · 도구 %d회\n\n", phase, end.Sub(v.Started).Truncate(time.Second), v.ToolCount)
+	}
+	if l.Msg > 0 {
+		if err := wire.Edit(ctx, d.Scope, l.Msg, finalText(prefix+d.Body, d.ModelLabel)); err == nil {
+			return l.Msg
+		} else {
+			fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)
+		}
+	}
+	if v.Job > 0 {
+		d.Body = prefix + d.Body
+	}
+	return 0
 }
 
 // Whitelist progress labels before rendering them to a multi-user chat.

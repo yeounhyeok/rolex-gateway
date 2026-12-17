@@ -13,8 +13,20 @@ func (s *Store) Seen(bot string, uid int64) (bool, error) {
 
 // Live placeholders are sent before the final outbox row exists.
 func (s *Store) TrackLive(seq, mid int64) error {
-	_, e := s.db.Exec("INSERT INTO progress(seq,state,sent_id) VALUES(?,'sent',?)", seq, mid)
-	return e
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("INSERT INTO progress(seq,state,sent_id) VALUES(?,'sent',?)", seq, mid); err != nil {
+		return err
+	}
+	// A confirmed, editable preview replaces this turn's periodic job
+	// notifications. If sending the preview failed, the clock stays intact.
+	if _, err = tx.Exec("DELETE FROM job_clock WHERE seq=?", seq); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *Store) Notice(in telegram.Input, body string) error {
 	tx, e := s.db.Begin()

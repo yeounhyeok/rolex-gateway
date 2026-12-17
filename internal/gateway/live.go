@@ -12,24 +12,26 @@ import (
 // Live is the in-memory view of one running chat turn. Nothing here is a source of truth:
 // the durable outbox still carries the final answer. Only the delivery goroutine touches Msg/Edited.
 type Live struct {
-	Seq, Source int64
-	Scope       telegram.Scope
-	Started     time.Time
-	Msg         int64
-	Edited      time.Time
-	Shown       int
-	LastBody    string
-	compacting  bool
-	complete    bool
-	lastTool    time.Time
-	mu          sync.Mutex
-	tools       []string
-	text        strings.Builder
-	gap         bool
-	version     int
-	done        time.Time
-	Note        string // shown instead of the thinking placeholder while queued
-	closed      string // final text for a turn that will never answer
+	Seq, Source, Job int64
+	Followup         bool
+	toolCount        int
+	Scope            telegram.Scope
+	Started          time.Time
+	Msg              int64
+	Edited           time.Time
+	Shown            int
+	LastBody         string
+	compacting       bool
+	complete         bool
+	lastTool         time.Time
+	mu               sync.Mutex
+	tools            []string
+	text             strings.Builder
+	gap              bool
+	version          int
+	done             time.Time
+	Note             string // shown instead of the thinking placeholder while queued
+	closed           string // final text for a turn that will never answer
 }
 
 func (l *Live) NoteText() string { l.mu.Lock(); defer l.mu.Unlock(); return l.Note }
@@ -74,6 +76,7 @@ func (l *Live) add(s string) {
 	l.compacting = false
 	if line, ok := strings.CutPrefix(s, backend.ToolMark); ok {
 		l.lastTool = time.Now()
+		l.toolCount++
 		l.tools = append(l.tools, line)
 		if len(l.tools) > 40 {
 			l.tools = l.tools[len(l.tools)-40:]
@@ -98,6 +101,9 @@ func (l *Live) finish() {
 // Copy text and its completion flag under one lock so a new, unfinished
 // token cannot be rendered with the previous message's completion flag.
 type LiveView struct {
+	Job                     int64
+	Followup                bool
+	ToolCount               int
 	Tools                   []string
 	Text, Note              string
 	Complete, Compacting    bool
@@ -108,7 +114,7 @@ type LiveView struct {
 func (l *Live) View() LiveView {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return LiveView{Tools: append([]string(nil), l.tools...), Text: l.text.String(), Note: l.Note,
+	return LiveView{Job: l.Job, Followup: l.Followup, ToolCount: l.toolCount, Tools: append([]string(nil), l.tools...), Text: l.text.String(), Note: l.Note,
 		Complete: l.complete, Compacting: l.compacting, Version: l.version,
 		Started: l.Started, LastTool: l.lastTool, Done: l.done}
 }
@@ -166,20 +172,20 @@ func (g *Engine) closeLive(seq int64, note string) {
 		l.close(note)
 	}
 }
-func (g *Engine) startLive(seq, src int64, s telegram.Scope) *Live {
+func (g *Engine) startLive(t store.Turn, started time.Time) *Live {
 	if g.live == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if l := g.live[seq]; l != nil { // a queued notice becomes the thinking message
+	if l := g.live[t.Seq]; l != nil { // a queued notice becomes the thinking message
 		l.mu.Lock()
-		l.Note, l.closed, l.Started = "", "", time.Now()
+		l.Note, l.closed, l.Started = "", "", started
 		l.version++
 		l.mu.Unlock()
 		return l
 	}
-	l := &Live{Seq: seq, Source: src, Scope: s, Started: time.Now()}
-	g.live[seq] = l
+	l := &Live{Seq: t.Seq, Source: t.Source, Job: t.Job, Followup: t.Followup, Scope: t.Scope, Started: started}
+	g.live[t.Seq] = l
 	return l
 }

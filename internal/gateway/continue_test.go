@@ -20,12 +20,17 @@ func TestNumberedContinue(t *testing.T) {
 	p := policy()
 	p.Chats[-20].Admins[43] = true
 	setup := func() *Engine {
-		return New(db, func() telegram.Policy { return p }, func(x store.Turn) (session.Stream, error) { turns = append(turns, x); return stub{}, nil })
+		g := New(db, func() telegram.Policy { return p }, func(x store.Turn) (session.Stream, error) { turns = append(turns, x); return stub{}, nil })
+		g.live = map[int64]*Live{}
+		return g
 	}
 	g := setup()
 	job := input(t, g, update(1, "/job original")).Job
 	next := fmt.Sprintf("/continue #%d 이어서 검사", job)
 	must(t, g.Work(ctx))
+	if l := g.LiveFor(job); l == nil || l.Job != job || l.Followup {
+		t.Fatal("missing /job preview")
+	}
 	if input(t, g, update(2, next)).Job != 0 {
 		t.Fatal("unconfirmed delivery")
 	}
@@ -59,6 +64,9 @@ func TestNumberedContinue(t *testing.T) {
 	}
 	must(t, g.WorkLane(ctx, store.Jobs))
 	d := deliver(t, g, 206)
+	if l := g.LiveFor(d.Seq); l == nil || l.Job != job || l.Seq == job || l.Followup || l.View().Done.IsZero() {
+		t.Fatal("missing separate /continue preview")
+	}
 	deliver(t, g, 207)
 	if !strings.Contains(d.Body, "이어서 검사") || len(turns) != 2 || turns[0].Native != turns[1].Native || !turns[1].Resume || turns[1].Job != job || turns[1].Text != "이어서 검사" {
 		t.Fatal("wrong generation")

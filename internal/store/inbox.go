@@ -33,6 +33,7 @@ type Action struct {
 }
 type Turn struct {
 	Learn, Tools, Recovery bool
+	Followup               bool // first assistant turn after a background command exits
 	Skill, Question        string
 	Instructions, Revision string
 	Effort                 string
@@ -429,7 +430,10 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 	if t.Job > 0 {
 		// A background follow-up inherits the initiating turn's route, even
 		// when the user changes providers while the command is running.
-		if e = tx.QueryRow("SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?), EXISTS(SELECT 1 FROM background WHERE seq=? AND result<>0 AND closed IS NOT NULL)", t.Job, t.Job, t.Seq).Scan(&anchor, &t.Recovery); e != nil {
+		if e = tx.QueryRow(`SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?),
+            EXISTS(SELECT 1 FROM background WHERE seq=? AND closed IS NOT NULL),
+            EXISTS(SELECT 1 FROM background WHERE seq=? AND result<>0 AND closed IS NOT NULL)`,
+			t.Job, t.Job, t.Seq, t.Seq).Scan(&anchor, &t.Followup, &t.Recovery); e != nil {
 			return t, e
 		}
 	}

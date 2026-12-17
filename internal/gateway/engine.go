@@ -239,6 +239,19 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if !g.AudienceOK(ctx, t.Scope) {
 		return g.db.ForumUnavailable(t)
 	}
+	var delta func(string)
+	if t.Job > 0 || t.Command == "" {
+		if lv := g.startLive(t, claimed); lv != nil {
+			delta = lv.add
+			ctx = backend.WithTextComplete(ctx, lv.completeText)
+			defer func() {
+				if ctx.Err() != nil {
+					lv.close("⛔ 중단되었습니다.")
+				}
+				lv.finish()
+			}()
+		}
+	}
 	if g.Typing != nil {
 		go g.keepTyping(ctx, t.Scope, 3200*time.Millisecond)
 	}
@@ -324,19 +337,6 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	if mediaNote != "" {
 		t.Text = mediaNote + t.Text
-	}
-	var delta func(string)
-	if t.Job == 0 && t.Command == "" {
-		if lv := g.startLive(t.Seq, t.Source, t.Scope); lv != nil {
-			delta = lv.add
-			ctx = backend.WithTextComplete(ctx, lv.completeText)
-			defer func() {
-				if ctx.Err() != nil {
-					lv.close("⛔ 중단되었습니다.")
-				}
-				lv.finish()
-			}()
-		}
 	}
 	prepared := time.Now()
 	toolCount := 0
