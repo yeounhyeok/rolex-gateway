@@ -9,6 +9,21 @@ import (
 	"testing"
 )
 
+func TestAnswerModelLabel(t *testing.T) {
+	for _, c := range [][4]string{
+		{"claude", "claude-opus-5-5", "sonnet", "Claude Opus 5.5"},
+		{"claude", "claude-haiku-4-5-20251001", "haiku", "Claude Haiku 4.5-20251001"},
+		{"codex", "gpt-5.5", "gpt-other", "Codex · GPT-5.5"},
+		{"claude", "<synthetic>", "sonnet", "설정 모델 · Claude Sonnet"},
+		{"claude", "claude-haiku-5-5\nextra", "opus", "설정 모델 · Claude Opus"},
+		{"codex", "bad", "bad", ""},
+	} {
+		if got := answerModelLabel(c[0], c[1], c[2]); got != c[3] {
+			t.Fatalf("model %q got %q", c[1], got)
+		}
+	}
+}
+
 func TestModelCommand(t *testing.T) {
 	db := fresh(t, filepath.Join(t.TempDir(), "state"))
 	var saved string

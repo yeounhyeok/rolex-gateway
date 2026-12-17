@@ -9,6 +9,7 @@ import (
 )
 
 type Result struct {
+	Model     string          `json:"-"` // from the final assistant event or the verified RPC thread
 	Compacted bool            `json:"-"`
 	Text      string          `json:"result"`
 	Usage     json.RawMessage `json:"usage"`

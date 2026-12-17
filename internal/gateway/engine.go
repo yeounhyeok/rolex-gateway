@@ -336,6 +336,9 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		fmt.Fprintf(os.Stderr, "seq=%d failure=%s\n", t.Seq, code)
 	}
 	t.Compacted = result.Compacted
+	if confirmed && g.routing {
+		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
+	}
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
 	if e != nil || !confirmed {
 		g.pool.Discard(t.PoolKey())
@@ -363,6 +366,7 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 		return e
 	}
 	if !g.AudienceOK(ctx, d.Scope) {
+		d.ModelLabel = ""
 		d.Body = "포럼 이용 권한을 확인할 수 없어 답변을 보호했습니다. DM에서 다시 요청해 주세요."
 	}
 	if d.Command == "/history" && !g.renderHistory(ctx, &d) {

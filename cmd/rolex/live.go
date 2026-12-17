@@ -61,17 +61,26 @@ func first(a, b string) string {
 }
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
 
-// fit keeps the head (tool lines) and drops from the front of the body when over Telegram's limit.
-func fit(s string) string {
-	const limit = 4000
-	if units(s) <= limit {
-		return s
+// Reserve space for the footer even when a streaming edit falls back to send.
+func finalText(body, model string) string {
+	const notice = "\n… 텔레그램 길이 제한으로 일부만 표시합니다."
+	footer := ""
+	if model != "" {
+		footer = "\n\n— " + model
+		body = strings.TrimRight(body, " \t\r\n")
 	}
-	r := []rune(s)
-	for units("…"+string(r)) > limit-20 && len(r) > 100 {
-		r = r[100:]
+	budget := 4050 - units(footer)
+	if units(body) > budget {
+		budget -= units(notice)
+		for i, r := range body {
+			budget -= utf16.RuneLen(r)
+			if budget < 0 {
+				body = body[:i] + notice
+				break
+			}
+		}
 	}
-	return "…" + string(r) + "\n… 길이 제한으로 앞부분을 줄였습니다."
+	return body + footer
 }
 func renderLive(tools []string, text string) string {
 	if strings.TrimSpace(text) == "" {

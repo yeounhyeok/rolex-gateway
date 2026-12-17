@@ -35,7 +35,10 @@ for line in sys.stdin:
   event("item/agentMessage/delta",delta="answer")
   if p["input"][-1]["text"]=="hang":continue
   event("item/completed",item=dict(type="agentMessage",phase="commentary",text="not final"))
-  if p["input"][-1]["text"]=="ok":
+  if p["input"][-1]["text"]=="reroute":
+   event("model/rerouted",toModel="gpt-other")
+  emit(method="model/rerouted",params=dict(threadId=tid,turnId="old",toModel="gpt-wrong"))
+  if p["input"][-1]["text"] in ("ok","reroute"):
    event("item/completed",item=dict(type="agentMessage",phase="final_answer",text="answer"))
   emit(method="item/completed",params=dict(threadId="unrelated",turnId="t",item=dict(type="agentMessage",text="unrelated")))
   event("turn/completed",turn=dict(status="completed",id="t"))
@@ -54,9 +57,15 @@ for line in sys.stdin:
 	}
 	var id string
 	s := &Stream{Config: cfg, Prompt: "test", Model: cfg.Default, Bind: func(v string) error { id = v; return nil }}
-	r, e := s.Send(ctx, "ok", nil)
-	if e != nil || r.Text != "answer" || id == "" {
-		t.Fatal("failure", e)
+	for _, in := range []string{"ok", "reroute", "ok"} {
+		want := "gpt-fixture"
+		if in == "reroute" {
+			want = "gpt-other"
+		}
+		r, err := s.Send(ctx, in, nil)
+		if err != nil || r.Text != "answer" || id == "" || r.Model != want {
+			t.Fatal("failure", r.Model, err)
+		}
 	}
 	if _, e = s.Send(ctx, "no final", nil); e == nil {
 		t.Fatal("commentary accepted")

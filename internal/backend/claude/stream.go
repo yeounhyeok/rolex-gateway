@@ -245,6 +245,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 	}
 	compacted := false
 	started := false
+	var answerModel string
 	var refusal error
 	for c.scan.Scan() {
 		// User echoes and background task notifications have different message
@@ -306,6 +307,9 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 					}
 					if b.Type == "text" && !v.APIError {
 						started = true
+						if strings.TrimSpace(b.Text) != "" && v.Message.Model != "<synthetic>" {
+							answerModel = v.Message.Model
+						}
 					}
 				}
 			}
@@ -341,6 +345,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 				return zero, &backend.Failure{Code: "invalid_result"}
 			}
 			v.Result.Compacted = compacted
+			v.Result.Model = answerModel
 			return v.Result, ctx.Err()
 		}
 	}

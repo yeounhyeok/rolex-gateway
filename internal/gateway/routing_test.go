@@ -42,10 +42,14 @@ func TestScopeRouteAndHandoff(t *testing.T) {
 	other.Message.Thread = 9
 	input(t, g, other)
 	a := take(1, "")
+	a.ModelLabel = answerModelLabel("claude", "claude-sonnet-5-5", "sonnet")
 	must(t, db.Finish(a, "alpha-ok", nil, true))
 	for id := int64(1); id <= 4; id++ {
 		d, e := db.TakeDelivery()
 		must(t, e)
+		if d.Seq == 1 && (d.ModelLabel != "Claude Sonnet 5.5" || d.Body != "alpha-ok") || d.Seq != 1 && d.ModelLabel != "" {
+			t.Fatal("model label crossed replies", d)
+		}
 		if d.Seq == 4 && !strings.Contains(d.Body, "gpt-other") || d.Seq == 6 && !strings.Contains(d.Body, "claude · sonnet") {
 			t.Fatal(d.Body)
 		}
@@ -57,7 +61,7 @@ func TestScopeRouteAndHandoff(t *testing.T) {
 	}
 	body, e := db.Handoff(b)
 	must(t, e)
-	if !strings.Contains(body, "alpha-ok") {
+	if !strings.Contains(body, "alpha-ok") || strings.Contains(body, "Sonnet 5.5") {
 		t.Fatal(body)
 	}
 	must(t, db.PinCodex(&b, "fake"))

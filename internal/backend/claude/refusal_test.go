@@ -43,6 +43,8 @@ cat <<'END'
 {"type":"system","subtype":"task_notification","message":"background completed"}
 {"type":"user","message":{"content":"<task-notification>background</task-notification>"}}
 {"type":"user","message":{"content":[{"type":"tool_result","content":"raw output"}]}}
+{"type":"assistant","session_id":"` + id + `","message":{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"OK"}]}}
+{"type":"assistant","session_id":"` + id + `","parent_tool_use_id":"child","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"child answer"}]}}
 {"type":"result","session_id":"` + id + `","is_error":false,"subtype":"success","result":"OK"}
 END
 `
@@ -55,7 +57,7 @@ END
 	}
 	defer c.Close()
 	r, e := c.Send(context.Background(), "test", func(string) { t.Error("echo or progress leak") })
-	if e != nil || r.Text != "OK" {
+	if e != nil || r.Text != "OK" || r.Model != "claude-sonnet-5-5" {
 		t.Fatal("task notification dropped active turn", e)
 	}
 }

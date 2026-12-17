@@ -118,6 +118,25 @@ func TestInlineSelection(t *testing.T) {
 	if d = deliver(t, g, 405); d.Picker {
 		t.Fatal("text selection rendered as menu")
 	}
+	input(t, g, update(13, "/model"))
+	d = deliver(t, g, 406)
+	m.ID = 406
+	claudeMenu, e := g.Picker(d.Scope, d.Command, d.Seq, "claude:0")
+	must(t, e)
+	for i, label := range []string{"Sonnet 5.5", "Opus 5.5", "Haiku 5.5", "Fable 5.2"} {
+		if claudeMenu.Keys[i][1].Text != label {
+			t.Fatal(claudeMenu.Keys)
+		}
+	}
+	if claudeMenu.Keys[1][0].Text != "✓ Opus 자동" {
+		t.Fatal("alias lost")
+	}
+	click(14, claudeMenu.Keys[0][1])
+	b, v, e = db.Route(d.Scope, "")
+	must(t, e)
+	if b != "claude" || v != "claude-sonnet-5-5" {
+		t.Fatal(b, v)
+	}
 }
 func TestUncertainThenQuestion(t *testing.T) {
 	db := fresh(t, filepath.Join(t.TempDir(), "p"))

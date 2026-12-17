@@ -12,7 +12,12 @@ import (
 const PickerPrefix = "rx:"
 const pageSize = 8
 
-var claudeChoices = []string{"sonnet", "opus", "haiku", "fable"}
+var claudeChoices = []string{
+	"sonnet", "claude-sonnet-5-5",
+	"opus", "claude-opus-5-5",
+	"haiku", "claude-haiku-5-5",
+	"fable", "claude-fable-5-2",
+}
 
 func modelToken(m string) string { return fmt.Sprintf("m:%x", sha256.Sum256([]byte(m)))[:18] }
 func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) (telegram.Menu, error) {
@@ -63,13 +68,23 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		return telegram.Menu{}, telegram.Denied
 	}
 	out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
+	if family == "claude" {
+		out.Text += "\n자동은 Claude 기본 버전을 따릅니다. 오른쪽 버튼으로 버전을 고정할 수 있습니다."
+	}
 	for i := page * pageSize; i < min(len(models), (page+1)*pageSize); i++ {
 		if i%2 == 0 {
 			out.Keys = append(out.Keys, nil)
 		}
 		j := len(out.Keys) - 1
 		name := models[i]
-		out.Keys[j] = append(out.Keys[j], button(mark(name, name == model), modelToken(name)))
+		label := name
+		if family == "claude" {
+			label = claudeLabel(name)
+			if !strings.HasPrefix(name, "claude-") {
+				label += " 자동"
+			}
+		}
+		out.Keys[j] = append(out.Keys[j], button(mark(label, name == model), modelToken(name)))
 	}
 	if len(models) > pageSize {
 		nav := []telegram.Button{}

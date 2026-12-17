@@ -21,7 +21,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf16"
 )
 
 const relayName = "hermes_rolex_bot"
@@ -217,7 +216,9 @@ func relay() error {
 					return 0, telegram.Denied
 				}
 				if d.Scope.Access == "research-owner" {
-					d.Body = sharedBody(d.Body)
+					if safe := sharedBody(d.Body); safe != d.Body {
+						d.Body, d.ModelLabel = safe, ""
+					}
 				}
 				if d.Picker && g.AudienceOK(ctx, d.Scope) {
 					menu, err := g.Picker(d.Scope, d.Command, d.Seq, "home")
@@ -233,7 +234,7 @@ func relay() error {
 						tools = publicTools(tools)
 					}
 					if l.Msg > 0 && l.Scope == d.Scope && l.Source == d.Source {
-						if err := wire.Edit(ctx, d.Scope, l.Msg, fit(header(tools)+d.Body)); err != nil {
+						if err := wire.Edit(ctx, d.Scope, l.Msg, finalText(header(tools)+d.Body, d.ModelLabel)); err != nil {
 							fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)
 						} else {
 							g.LiveDrop(d.Seq)
@@ -243,10 +244,7 @@ func relay() error {
 					}
 					g.LiveDrop(d.Seq)
 				}
-				u := utf16.Encode([]rune(d.Body))
-				if len(u) > 4050 {
-					d.Body = string(utf16.Decode(u[:3980])) + "\n… 텔레그램 길이 제한으로 일부만 표시합니다."
-				}
+				d.Body = finalText(d.Body, d.ModelLabel)
 				id, err := wire.Send(ctx, d)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, "relay send error:", redactErr(err))

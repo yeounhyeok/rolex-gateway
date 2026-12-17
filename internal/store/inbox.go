@@ -32,6 +32,7 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	ModelLabel             string
 	Failure                string
 	Compacted              bool
 	Backend, Model, Thread string
@@ -439,6 +440,11 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 		return Stale
 	}
 	if ok {
+		if t.ModelLabel != "" {
+			if _, e = tx.Exec("INSERT INTO answer_models(seq,label) VALUES(?,?)", t.Seq, t.ModelLabel); e != nil {
+				return e
+			}
+		}
 		if t.Backend != "" {
 			if _, e = tx.Exec("INSERT INTO confirmed_turns(seq,native,backend) VALUES(?,?,?)", t.Seq, t.Native, t.Backend); e != nil {
 				return e

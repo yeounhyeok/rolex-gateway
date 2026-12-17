@@ -29,6 +29,8 @@ CREATE TRIGGER IF NOT EXISTS clock_stop AFTER UPDATE OF state ON inbox WHEN OLD.
  DELETE FROM job_clock WHERE seq=NEW.seq; END;
 CREATE TABLE IF NOT EXISTS receipts(scope TEXT NOT NULL,job INTEGER NOT NULL,summary TEXT NOT NULL,PRIMARY KEY(scope,job));
 CREATE TABLE IF NOT EXISTS usage(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),stats TEXT NOT NULL);
+-- Presentation metadata stays outside the text used for context and handoffs.
+CREATE TABLE IF NOT EXISTS answer_models(seq INTEGER PRIMARY KEY REFERENCES inbox(seq) ON DELETE CASCADE,label TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_queue(uid INTEGER PRIMARY KEY,payload TEXT);
 CREATE TABLE IF NOT EXISTS attachment(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),file_id TEXT NOT NULL,kind TEXT NOT NULL);
 -- Per-conversation choices are ordered against inbox sequence numbers. A job

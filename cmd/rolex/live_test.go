@@ -3,7 +3,22 @@ package main
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
+
+func TestModelFooter(t *testing.T) {
+	const model = "Claude Sonnet 5.5"
+	const suffix = "\n\n— " + model
+	for _, body := range []string{"결과\n", strings.Repeat("😀", 2100), header([]string{"🔧 Bash"}) + strings.Repeat("가", 5000)} {
+		s := finalText(body, model)
+		if !strings.HasSuffix(s, suffix) || strings.Count(s, model) != 1 || units(s) > 4050 || !utf8.ValidString(s) || strings.Contains(s, "�") {
+			t.Fatal("missing or clipped model", units(s))
+		}
+	}
+	if finalText("ok\n", "") != "ok\n" || finalText("ok\n", model) != "ok"+suffix {
+		t.Fatal("unexpected formatting")
+	}
+}
 
 func TestLiveRender(t *testing.T) {
 	tools := []string{"🔧 Bash: hostname"}
@@ -11,7 +26,7 @@ func TestLiveRender(t *testing.T) {
 		t.Fatalf("placeholder %q", got)
 	}
 	long := strings.Repeat("가", 5000)
-	for _, s := range []string{renderLive(tools, long), fit(header(tools) + long)} {
+	for _, s := range []string{renderLive(tools, long), finalText(header(tools)+long, "Claude Sonnet 5.5")} {
 		if units(s) > 4050 || !strings.HasPrefix(s, "🔧 Bash") && !strings.HasPrefix(s, "…") {
 			t.Fatalf("unfit %d", units(s))
 		}

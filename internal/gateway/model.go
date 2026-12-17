@@ -7,6 +7,41 @@ import (
 )
 
 var modelName = regexp.MustCompile(`^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.\-]{2,40})$`)
+var claudeVersion = regexp.MustCompile(`^claude-(sonnet|opus|haiku|fable)-([0-9]{1,2})(?:-([0-9]{1,2}))?(-[0-9]{8})?$`)
+var gptModel = regexp.MustCompile(`^gpt-[A-Za-z0-9.-]{1,60}$`)
+
+func claudeLabel(id string) string {
+	if m := claudeVersion.FindStringSubmatch(id); m != nil {
+		version := m[2]
+		if m[3] != "" {
+			version += "." + m[3]
+		}
+		return strings.ToUpper(m[1][:1]) + m[1][1:] + " " + version + m[4]
+	}
+	if !strings.HasPrefix(id, "claude-") && ValidModel(id) {
+		return strings.ToUpper(id[:1]) + id[1:]
+	}
+	return id
+}
+
+func answerModelLabel(engine, actual, selected string) string {
+	format := func(id string) string {
+		switch {
+		case engine == "claude" && ValidModel(id):
+			return "Claude " + strings.TrimPrefix(claudeLabel(id), "claude-")
+		case engine == "codex" && gptModel.MatchString(id):
+			return "Codex · GPT-" + strings.TrimPrefix(id, "gpt-")
+		}
+		return ""
+	}
+	if label := format(actual); label != "" {
+		return label
+	}
+	if label := format(selected); label != "" {
+		return "설정 모델 · " + label
+	}
+	return ""
+}
 
 // ValidModel accepts the CLI aliases and explicit claude-* ids.
 func ValidModel(s string) bool { return modelName.MatchString(s) }

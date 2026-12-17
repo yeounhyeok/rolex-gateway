@@ -302,6 +302,7 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 	turn = start.Turn.ID
 	mu.Unlock()
 	compacted := false
+	model := s.Model
 	var answer string
 	var stats json.RawMessage
 	for {
@@ -310,10 +311,10 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			return zero, e
 		}
 		var p struct {
-			ThreadID, TurnID, Delta string
-			Item                    struct{ Type, Text, Phase string }
-			Turn                    struct{ ID, Status string }
-			TokenUsage              json.RawMessage
+			ThreadID, TurnID, Delta, ToModel string
+			Item                             struct{ Type, Text, Phase string }
+			Turn                             struct{ ID, Status string }
+			TokenUsage                       json.RawMessage
 		}
 		if json.Unmarshal(v.Params, &p) != nil || p.ThreadID != s.Thread {
 			continue
@@ -325,12 +326,14 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			if p.Turn.Status != "completed" || strings.TrimSpace(answer) == "" {
 				return zero, backend.ErrProtocol
 			}
-			return backend.Result{Text: answer, Usage: stats, Compacted: compacted}, ctx.Err()
+			return backend.Result{Text: answer, Model: model, Usage: stats, Compacted: compacted}, ctx.Err()
 		}
 		if p.TurnID != start.Turn.ID {
 			continue
 		}
 		switch v.Method {
+		case "model/rerouted":
+			model = p.ToModel
 		case "item/agentMessage/delta":
 			if delta != nil {
 				delta(p.Delta)
