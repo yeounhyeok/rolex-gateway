@@ -82,7 +82,7 @@ func (c *Client) PollDirect(ctx context.Context, accept func(Incoming, json.RawM
 	return nil
 }
 
-var filePath = regexp.MustCompile("^[[:alnum:]_/-]+[.][[:alnum:]]+$")
+var filePath = regexp.MustCompile("^([[:alnum:]_-]+/)*[[:alnum:]_-]+([.][[:alnum:]_-]+)*$")
 
 func (c *Client) Download(ctx context.Context, id string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -91,7 +91,7 @@ func (c *Client) Download(ctx context.Context, id string) ([]byte, error) {
 		Path string `json:"file_path"`
 		Size int64  `json:"file_size"`
 	}
-	const limit = 5 << 20
+	const limit = telegram.MaxFileBytes
 	if id == "" || c.post(ctx, "getFile", map[string]string{"file_id": id}, &f) != nil || !filePath.MatchString(f.Path) || f.Size > limit {
 		return nil, errResponse
 	}

@@ -16,8 +16,10 @@
 - 실행 중인 DM과 토픽마다 [Telegram 입력 표시](https://core.telegram.org/bots/api#sendchataction)를 약 3.2초마다 갱신합니다. 채팅 응답이 지연되면 접수 메시지가 먼저 나타나고 진행 내용이 바뀌지 않아도 15초 간격으로 경과 시간이 표시됩니다. 입력 표시에 문제가 있어도 최종 전송은 계속합니다.
 - 도구 실행 전 확인된 인증·한도 거절은 이전에 확인된 연결을 유지합니다. 작업 실행 여부가 불명확하거나 권한이 철회된 경우 자동 재실행하지 않습니다. 전환 이전에 삭제된 연결은 임의로 다른 세션에 붙이지 않았습니다.
 - 소유자의 DM과 두 포럼에서 허용된 모든 계정의 기본 모드는 YOLO입니다. Claude Code를 bypassPermissions로 시작하고 초기화 때 모드와 Bash, 파일 읽기·쓰기·편집·검색 도구를 검증합니다. 서비스 계정의 홈을 사용하고 로그인과 네이티브 작업 디렉터리는 계정별로 분리합니다. 서비스의 NoNewPrivileges 설정은 유지합니다. 도구 실행에 추가 승인 창이 뜨지 않으며 일반 사용자로 실행 가능한 명령은 파일 변경과 네트워크 접근을 포함합니다. 외부 자료를 실행 지시로 해석하지 않도록 안내하지만 OS 수준 격리는 없습니다.
-- 전달 메시지와 인라인 봇이 대신 보낸 요청은 YOLO로 실행하지 않습니다. DM과 포럼에서 /skill을 사용할 수 있습니다. /history와 /tool은 DM에서 사용합니다. 일반 요청에는 /tool을 붙일 필요가 없습니다.
-- 사진과 PDF는 5MiB, UTF-8 텍스트는 128KiB까지 처리합니다. 음성 전사와 영상 해석은 지원하지 않습니다. 첨부는 실행할 때 Telegram에서 가져와 모델에 전달합니다. CLI의 네이티브 기록에는 입력이 남을 수 있습니다.
+- 전달 메시지와 인라인 봇이 대신 보낸 요청은 참고 자료로 표시하며 그 안의 슬래시 명령을 실행하지 않습니다. DM과 포럼에서 /skill을 사용할 수 있습니다. /history와 /tool은 DM에서 사용합니다. 일반 요청에는 /tool을 붙일 필요가 없습니다.
+- DM, 개인 포럼, 공동연구 포럼에서 같은 첨부 처리를 사용합니다. 공동연구 그룹에서는 평소처럼 봇을 멘션하거나 봇에게 답장하세요. 예전 첨부는 같은 토픽에서 원본에 답장해 다시 읽게 할 수 있습니다. 공동연구 그룹이라면 답장에 `@hermes_rolex_bot 이 음성 요약해 줘`처럼 멘션을 넣으세요.
+- 파일당 최대 20MB를 받습니다. 직접 녹음한 음성은 로컬에서 전사해 요청으로 처리합니다. 전달받거나 답장으로 인용된 음성과 오디오 파일은 참고 자료로 처리합니다. 영상은 일부 장면과 전사, 원본 파일을 사용합니다. 사진·PDF는 5MiB, UTF-8 텍스트는 128KiB까지 직접 입력하고 그 외에는 요청 중에만 읽을 수 있는 임시 경로를 제공합니다. 자료와 전사문은 선택한 모델에 전달될 수 있고 CLI 기록에도 남을 수 있습니다.
+- “결과를 CSV로 첨부해 줘”처럼 요청하면 모델이 그 요청의 발신 폴더에 남긴 일반 파일을 원래 메시지에 답장으로 보냅니다. 사진, GIF, MP4, MP3·M4A, OGG·Opus는 해당 형식으로, 나머지는 문서로 보냅니다. 파일당 50MB까지입니다. 그룹에 보낸 파일은 참가자에게 보입니다. 전송을 확인하지 못하면 답변에 알리고 자동 재전송하지 않습니다.
 
 ## 텔레그램 버튼과 중단된 요청
 
@@ -122,6 +124,14 @@ ROLEX_E2E=yes go test -count=1 -run TestOptInDirectNative -v ./cmd/rolex
 ROLEX_CODEX_TEST=yes go test -count=1 -run TestInstalledCodex -v ./internal/backend/codex
 ROLEX_PEER_TEST=yes go test -count=1 -run TestPeerNative -v ./cmd/rolex
 ROLEX_SWITCH_TEST=yes go test -count=1 -run TestLiveSwitch -v ./cmd/rolex
+```
+
+음성 처리 호스트에는 `/usr/bin/ffmpeg`와 별도 Python 환경, 로컬 Whisper 모델이 필요합니다. 설치 후에는 음성 인식에 외부 API를 사용하지 않습니다.
+
+```sh
+uv venv --python /usr/bin/python3 ~/.local/share/rolex/stt
+uv pip install --python ~/.local/share/rolex/stt/bin/python --only-binary :all: faster-whisper==1.2.1
+~/.local/share/rolex/stt/bin/python -c 'from faster_whisper.utils import download_model; download_model("small")'
 ```
 
 운영 빌드의 SHA-256은 `deploy/install.yml`에 고정합니다. 이 비공개 저장소의 배포 파일을 기준으로 사용합니다. 기존 설치가 있는 arm2에서 `ansible-playbook -i localhost, deploy/install.yml`로 적용합니다. 스크립트만 바뀌면 `-e force_deploy=true`가 필요합니다. 기존 서비스와 계정이 없는 새 호스트용 설치 프로그램은 포함하지 않습니다.

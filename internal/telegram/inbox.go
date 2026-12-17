@@ -27,30 +27,35 @@ type Entity struct {
 	Offset, Length int
 }
 type File struct {
-	ID   string `json:"file_id"`
-	Size int64  `json:"file_size"`
-	MIME string `json:"mime_type"`
+	ID       string `json:"file_id"`
+	Name     string `json:"file_name"`
+	Animated bool   `json:"is_animated"`
+	Video    bool   `json:"is_video"`
+	Size     int64  `json:"file_size"`
+	MIME     string `json:"mime_type"`
 }
 type Message struct {
-	ForwardOrigin                           json.RawMessage `json:"forward_origin"`
-	ViaBot                                  *User           `json:"via_bot"`
-	CaptionEntities                         []Entity        `json:"caption_entities"`
-	Caption                                 string          `json:"caption"`
-	Photo                                   []File          `json:"photo"`
-	Document                                *File           `json:"document"`
-	Voice, Video, Audio, Sticker, Animation json.RawMessage
-	FileID, FileType                        string `json:"-"`
-	ID                                      int64  `json:"message_id"`
-	Date                                    int64  `json:"date,omitempty"`
-	From                                    User
-	Chat                                    Chat
-	Text                                    string
-	Entities                                []Entity
-	Topic                                   bool     `json:"is_topic_message"`
-	Thread                                  int64    `json:"message_thread_id"`
-	Reply                                   *Message `json:"reply_to_message"`
-	SenderChat                              *Chat    `json:"sender_chat"`
-	Business                                string   `json:"business_connection_id"`
+	ForwardOrigin                                   json.RawMessage `json:"forward_origin"`
+	ViaBot                                          *User           `json:"via_bot"`
+	CaptionEntities                                 []Entity        `json:"caption_entities"`
+	Caption                                         string          `json:"caption"`
+	Photo                                           []File          `json:"photo"`
+	Document                                        *File           `json:"document"`
+	Voice, Video, Audio, Sticker, Animation         *File
+	VideoNote                                       *File `json:"video_note"`
+	Contact, Location, Venue, Poll, Dice, Checklist json.RawMessage
+	FileID, FileType                                string `json:"-"`
+	ID                                              int64  `json:"message_id"`
+	Date                                            int64  `json:"date,omitempty"`
+	From                                            User
+	Chat                                            Chat
+	Text                                            string
+	Entities                                        []Entity
+	Topic                                           bool     `json:"is_topic_message"`
+	Thread                                          int64    `json:"message_thread_id"`
+	Reply                                           *Message `json:"reply_to_message"`
+	SenderChat                                      *Chat    `json:"sender_chat"`
+	Business                                        string   `json:"business_connection_id"`
 }
 type Update struct {
 	ID      int64 `json:"update_id"`
@@ -86,6 +91,7 @@ func (s Scope) Destination() map[string]any {
 }
 
 type Input struct {
+	Force                        bool
 	FromPicker                   bool   // internal callback, edit the verified menu in place
 	Backend, Model               string // validated internally before persistence
 	Scope                        Scope
@@ -208,6 +214,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 				}
 			}
 			in.Interrupt = key == "/now"
+			in.Force = in.Interrupt
 			in.Wait = key == "/queue"
 			stripped = true
 		default:

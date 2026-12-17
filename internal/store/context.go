@@ -79,11 +79,15 @@ func (s *Store) ProviderRefused(t Turn, limit bool) error {
 }
 
 func (s *Store) MediaFailure(t Turn) error {
-	return s.reject(t, "첨부파일을 가져오거나 형식을 확인하지 못했습니다. 5MiB 이하 사진, PDF 또는 텍스트 파일로 다시 보내 주세요.")
+	return s.reject(t, "첨부파일을 열지 못했습니다. 20MB 이하 원본을 다시 보내거나 해당 파일에 답장해 주세요.")
 }
 
 func (s *Store) ForumUnavailable(t Turn) error {
 	return s.reject(t, "포럼 이용 권한을 확인할 수 없어 요청을 보류했습니다. DM에서 다시 요청해 주세요.")
+}
+
+func (s *Store) SpeechFailure(t Turn) error {
+	return s.reject(t, "음성을 인식하지 못했습니다. 소리와 파일 형식을 확인한 뒤 해당 메시지에 답장해 다시 시도해 주세요.")
 }
 
 // Recall terms stay in process. Never splice an earlier instruction into a new turn.

@@ -32,6 +32,7 @@ type Action struct {
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	Export                 string
 	Alternate              bool
 	Plan                   Plan
 	ModelLabel             string
@@ -299,6 +300,18 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 	default:
 		return a, telegram.Denied
 	}
+	// Keep in-flight files intact if the sender adds a caption or another
+	// album item. /now and /stop remain explicit interrupt controls.
+	if in.Interrupt && a.Job == 0 && a.Queued && !in.Force {
+		var processingFile bool
+		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox JOIN attachment USING(seq) WHERE scope=? AND job=0 AND state='running')", key).Scan(&processingFile)
+		if e != nil {
+			return a, e
+		}
+		if processingFile {
+			in.Interrupt = false
+		}
+	}
 	if in.Interrupt && a.Job == 0 && a.Queued {
 		a.Stop, e = interruptChat(tx, key, a.Seq)
 		if e != nil {
@@ -478,6 +491,11 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 		return Stale
 	}
 	if ok {
+		if t.Export != "" {
+			if _, e = tx.Exec("INSERT INTO outgoing(seq,folder) VALUES(?,?)", t.Seq, t.Export); e != nil {
+				return e
+			}
+		}
 		if t.ModelLabel != "" {
 			if _, e = tx.Exec("INSERT INTO answer_models(seq,label) VALUES(?,?)", t.Seq, t.ModelLabel); e != nil {
 				return e

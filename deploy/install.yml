@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: befb6a8d820f259e4062de2323d9cdb02d6f4b370d2fa0c064a15b18a51c781d
+    digest: 13789ed90eeaf7ae14605e9e80879760f950e998e4ff33fc9e94de3eddcc16c8
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -31,6 +31,17 @@
       loop:
         - {src: rolex_probe.py, dest: probe.py}
         - {src: rolex_probe.md, dest: SKILL.md}
+    - name: Verify offline speech recognition before replacing a running gateway
+      ansible.builtin.command:
+        argv: [/home/ubuntu/.local/share/rolex/stt/bin/python, -B, -c, "import faster_whisper, shutil; from faster_whisper.utils import download_model; assert shutil.which('ffmpeg') and download_model('small', local_files_only=True)"]
+      environment:
+        HF_HUB_OFFLINE: "1"
+      changed_when: false
+    - name: Install the local media decoder
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/media.py"
+        dest: /home/ubuntu/.rolex/media.py
+        mode: '0600'
     - name: Switch a single consumer after the preflight and queue drain
       ansible.builtin.command:
         argv: [/usr/bin/python3, -B, "{{ repo }}/deploy/activate.py", --install, "{{ digest }}"]

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
@@ -38,6 +39,7 @@ type Engine struct {
 	usageSummary func() string
 	harness      *harness
 	yolo         bool
+	Media        *Media
 	Download     func(context.Context, string) ([]byte, error)
 	history      *privateHistory
 	local        *LocalTools
@@ -226,6 +228,32 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	for _, m := range t.Merged {
 		g.closeLive(m, "↪ 다음 답변에 함께 반영했습니다.")
 	}
+	var mediaNote string
+	if t.FileID != "" {
+		var dir string
+		if g.Media != nil {
+			dir, e = os.MkdirTemp(g.Media.Root, "incoming-")
+			if e != nil {
+				return g.db.MediaFailure(t)
+			}
+			defer os.RemoveAll(dir)
+		}
+		ctx, mediaNote, e = g.receive(ctx, &t, dir)
+		if e != nil {
+			if ctx.Err() != nil && parent.Err() != nil {
+				return nil
+			}
+			if errors.Is(e, errSpeech) {
+				e = g.db.SpeechFailure(t)
+			} else {
+				e = g.db.MediaFailure(t)
+			}
+			if errors.Is(e, store.Stale) && ctx.Err() != nil {
+				return nil
+			}
+			return e
+		}
+	}
 	original := t.Text
 	if g.prepare != nil {
 		if err := g.prepare(&t); err != nil {
@@ -269,19 +297,8 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 		ctx = backend.WithLocalOnly(ctx, t.LocalOnly)
 	}
-	if t.FileID != "" {
-		if g.Download == nil {
-			return g.db.MediaFailure(t)
-		}
-		data, err := g.Download(ctx, t.FileID)
-		if err != nil {
-			return g.db.MediaFailure(t)
-		}
-		var ok bool
-		ctx, ok = backend.WithAttachment(ctx, t.FileType, data)
-		if !ok {
-			return g.db.MediaFailure(t)
-		}
+	if mediaNote != "" {
+		t.Text = mediaNote + t.Text
 	}
 	var delta func(string)
 	if t.Job == 0 && t.Command == "" {
@@ -312,6 +329,18 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	}
 	if g.routing && g.yolo {
 		t.Text = fmt.Sprintf("[ROLEX 요청 %d]\n%s", t.Seq, t.Text)
+	}
+	var exportDir string
+	if g.Media != nil && g.yolo && g.routing {
+		exportDir, e = g.Media.startExport(&t)
+		if e != nil {
+			return g.db.MediaFailure(t)
+		}
+		defer func() {
+			if t.Export == "" {
+				os.RemoveAll(exportDir)
+			}
+		}()
 	}
 	account := t.Slot
 	// Each Codex app-server has its own stdio and pinned thread.
@@ -378,7 +407,15 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
 	}
 	elapsed := time.Since(prepared).Milliseconds()
+	if confirmed && exportDir != "" {
+		if files, err := os.ReadDir(exportDir); err == nil && len(files) > 0 {
+			t.Export = filepath.Base(exportDir)
+		}
+	}
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
+	if e != nil {
+		t.Export = ""
+	}
 	if e == nil && t.Plan.Kind != "" && (t.Backend != "codex" || result.Model == t.Model || !confirmed) {
 		if err := g.db.RecordPlan(t, t.Plan, result.Usage, confirmed, elapsed, toolCount); err != nil {
 			fmt.Fprintln(os.Stderr, "plan measurement unavailable")
@@ -409,8 +446,13 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 	if e != nil {
 		return e
 	}
+	// The delivery is single-use, even on rejection or ambiguous transport failure.
+	if g.Media != nil && d.Export != "" && filepath.Base(d.Export) == d.Export && strings.HasPrefix(d.Export, fmt.Sprintf("%d-", d.Seq)) {
+		defer os.RemoveAll(filepath.Join(g.Media.Root, "outgoing", d.Export))
+	}
 	if !g.AudienceOK(ctx, d.Scope) {
 		d.ModelLabel = ""
+		d.Export = ""
 		d.Body = "포럼 이용 권한을 확인할 수 없어 답변을 보호했습니다. DM에서 다시 요청해 주세요."
 	}
 	if d.Command == "/history" && !g.renderHistory(ctx, &d) {
