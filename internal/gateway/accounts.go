@@ -65,12 +65,12 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 				if !self.routing || t.Slot != claude.APIName {
 					return nil, telegram.Denied
 				}
-				return self.api.Open(ctx, m, prompt, t.Native, t.Resume)
+				return self.api.Open(ctx, m, prompt, t.SessionID(), t.Resume)
 			}
 			if t.Backend != "" && t.Backend != "claude" {
 				return nil, telegram.Denied
 			}
-			return pair.OpenOwner(ctx, id, m, prompt, t.Native, t.Resume)
+			return pair.OpenOwner(ctx, id, m, prompt, t.SessionID(), t.Resume)
 		}
 		return pair.OpenAgent(ctx, id, m, prompt, t.Native, t.Resume, t.Scope != profile.Owner)
 	})
@@ -143,6 +143,11 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 	g.prepare = func(t *store.Turn) error {
 		if err := pin(t); err != nil {
 			return err
+		}
+		if g.yolo && g.routing && g.harness != nil {
+			if err := g.db.PrepareSegment(t); err != nil {
+				return claude.ErrAccount
+			}
 		}
 		if prepare != nil {
 			return prepare(t)

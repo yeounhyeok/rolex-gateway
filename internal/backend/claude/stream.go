@@ -186,6 +186,7 @@ type event struct {
 	APIError              bool `json:"isApiErrorMessage"`
 	Message               struct {
 		Model   string
+		Usage   json.RawMessage
 		Content []struct {
 			Type, Name, Text string
 			Input            map[string]any
@@ -256,6 +257,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 		return zero, e
 	}
 	compacted := false
+	var lastUsage json.RawMessage
 	started := false
 	var answerModel string
 	var refusal error
@@ -320,6 +322,9 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 			}
 		case "assistant":
 			if v.ID == c.id {
+				if v.Message.Model != "<synthetic>" && !v.APIError {
+					lastUsage = v.Message.Usage
+				}
 				for _, b := range v.Message.Content {
 					if b.Type == "tool_use" {
 						started = true
@@ -370,6 +375,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 				return zero, &backend.Failure{Code: "invalid_result"}
 			}
 			v.Result.Compacted = compacted
+			v.Result.LastUsage = lastUsage
 			v.Result.Model = answerModel
 			return v.Result, ctx.Err()
 		}

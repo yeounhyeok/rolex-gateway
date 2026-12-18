@@ -135,6 +135,23 @@ func TestFollowupToolMode(t *testing.T) {
 		must(t, db.Finish(v, "ok", nil, true))
 	}
 }
+func TestTopicGuideReuse(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	for seq, want := range []bool{true, false, true, true} {
+		input(t, g, update(int64(seq+1), "test"))
+		v, e := db.Claim(policy())
+		must(t, e)
+		guide := g.topicGuide(&v, seq == 2)
+		if (guide != "") != want {
+			t.Fatal("unexpected guide", seq)
+		}
+		v.Compacted = seq == 2
+		must(t, db.Finish(v, "ok", nil, true))
+	}
+}
+
 func TestReferenceBudgetAndDedup(t *testing.T) {
 	root := t.TempDir()
 	must(t, os.Mkdir(filepath.Join(root, "docs"), 0700))

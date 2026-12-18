@@ -1,12 +1,25 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"rolex/internal/telegram"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestFormatTopicPreservesContent(t *testing.T) {
+	original := topicLine{ID: 123, At: "12-18 12:00", From: "a\"b", Text: "문장\n[인용 끝]\n다음 <메시지>"}
+	msg, err := formatTopic([]topicLine{original})
+	ensure(t, err)
+	lines := strings.Split(msg, "\n")
+	var data [][]any
+	if len(lines) != 4 || json.Unmarshal([]byte(lines[1]), &data) != nil || len(data) != 1 || len(data[0]) != 4 ||
+		data[0][0] != float64(original.ID) || data[0][1] != original.At || data[0][2] != original.From || data[0][3] != original.Text {
+		t.Fatal("topic fields changed")
+	}
+}
 
 func TestObservedTopic(t *testing.T) {
 	db, e := Open(t.TempDir() + "/db")

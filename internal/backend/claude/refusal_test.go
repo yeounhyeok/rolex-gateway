@@ -48,7 +48,7 @@ cat <<'END'
 {"type":"system","subtype":"task_notification","message":"background completed"}
 {"type":"user","message":{"content":"<task-notification>background</task-notification>"}}
 {"type":"user","message":{"content":[{"type":"tool_result","content":"raw output"}]}}
-{"type":"assistant","session_id":"` + id + `","message":{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"OK"}]}}
+{"type":"assistant","session_id":"` + id + `","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":120},"content":[{"type":"text","text":"OK"}]}}
 {"type":"assistant","session_id":"` + id + `","parent_tool_use_id":"child","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"child answer"}]}}
 {"type":"result","session_id":"` + id + `","is_error":false,"subtype":"success","result":"OK"}
 END
@@ -66,7 +66,7 @@ END
 	if !r.Compacted || !slices.Equal(events, []string{backend.CompactStart, backend.CompactEnd}) {
 		t.Fatal("unexpected system events", events)
 	}
-	if e != nil || r.Text != "OK" || r.Model != "claude-sonnet-5-5" {
+	if e != nil || r.Text != "OK" || r.Model != "claude-sonnet-5-5" || string(r.LastUsage) != `{"input_tokens":120}` {
 		t.Fatal("task notification dropped active turn", e)
 	}
 }

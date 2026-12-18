@@ -1,0 +1,218 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+// A segment is a physical CLI transcript within one logical conversation.
+// Keep the provider, login, routing, recall boundary and other sessions intact.
+type Segment struct {
+	Session                    string
+	Bridge                     string
+	previous                   string
+	previousInput, idle, floor int64
+}
+
+func (t Turn) SessionID() string {
+	if t.Session != "" {
+		return t.Session
+	}
+	return t.Native
+}
+
+// Initial operating thresholds, not assumptions about a provider's cache TTL.
+// Avoid trading a likely cache hit for a cold system prompt.
+func coldWindow(backend string, input, idle int64) bool {
+	switch backend {
+	case "codex":
+		return input >= 65536 && idle >= 4*3600
+	case "claude", "anthropic-api":
+		return input >= 32768 && idle >= 90*60
+	}
+	return false
+}
+
+var dependsOnHistory = regexp.MustCompile(`(?i)이어|계속|저번|아까|그거|그것|그게|이거|이게|이것|저거|저게|그럼|그렇|그런|이런|기존|해당|전처럼|이전|다시|앞서|어제|방금|하던|했[던어지나]|말한|나머지|마저|거기|그대로|관련해서|추가|기억|히스토리|대화|문맥|맥락|재개|결과|후속|어디까지|진행|끝났|작업|파일|음성|사진|이미지|첨부|스크린샷|승인|삭제|중단|변경|배포|실행|수정|고쳐|바꿔|#[0-9]|\b(it|them|those|this|that|these|its|they|there|same|continue|again|resume|previous|prior|above|last|earlier|more|rest|history|remember|delete|change|deploy|restart|run|edit|fix|file|image)\b`)
+var standaloneQuestion = regexp.MustCompile(`(?i)[?？]|어떻|어때|뭐|무슨|어디|언제|왜|어떤|얼마|인가|일까|있나|알려|설명|궁금|찾아|검색|추천|비교|정리|조사|분석|점검|요약|\b(what|why|which|when|where|how|explain|find|compare|research|check)\b`)
+
+func independent(t Turn) bool {
+	if t.Command != "" || t.Job != 0 || t.FileID != "" || len(t.Merged) > 0 {
+		return false
+	}
+	q := strings.TrimSpace(strings.ReplaceAll(t.Text, "@"+t.Scope.Bot, ""))
+	return utf8.RuneCountInString(q) >= 10 && len(strings.Fields(q)) >= 2 && !dependsOnHistory.MatchString(q) && standaloneQuestion.MatchString(q)
+}
+
+// Called after account pinning, before any supplied-digest lookup. Missing
+// counters and unconfirmed or ambiguous histories always use native resume.
+func (s *Store) PrepareSegment(t *Turn) error {
+	if !t.Resume || t.Job != 0 {
+		return nil
+	}
+	var id string
+	err := s.db.QueryRow("SELECT seq,session FROM context_segments WHERE native=? AND backend=? ORDER BY seq DESC LIMIT 1", t.Native, t.HistoryBackend()).Scan(&t.floor, &id)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if id != "" {
+		if t.Backend == "codex" {
+			if id != t.Thread {
+				return NoAccount
+			}
+			// Bind happens before turn/start. If the first request was
+			// interrupted, there may be no user input in that thread yet.
+			var last int64
+			if err := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM confirmed_turns WHERE native=? AND backend=?", t.Native, t.HistoryBackend()).Scan(&last); err != nil {
+				return err
+			}
+			if last > 0 && last < t.floor && t.Command == "" {
+				t.Bridge, err = s.localBridge(*t, last)
+				return err
+			}
+		} else {
+			t.Session = id
+		}
+	}
+	if !independent(*t) {
+		return nil
+	}
+	var prev int64
+	var stats []byte
+	var at, now, size int64
+	var compacted bool
+	err = s.db.QueryRow(`SELECT c.seq,coalesce(m.last_input,0),coalesce(m.completed,0),coalesce(m.compacted,0),u.stats,unixepoch()
+ FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN usage u USING(seq)
+ LEFT JOIN context_samples m USING(seq)
+ WHERE c.native=? AND c.backend=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
+ AND c.seq>=? AND c.seq=(SELECT max(seq) FROM confirmed_turns WHERE native=?)
+ AND c.seq<? AND NOT EXISTS(SELECT 1 FROM chat_flags WHERE seq=?)
+ AND NOT EXISTS(SELECT 1 FROM inbox x WHERE x.scope=i.scope AND x.job=0 AND x.seq>c.seq AND x.seq<? AND x.cmd IN ('','/new','/stop','/skill'))
+ AND NOT EXISTS(SELECT 1 FROM inbox j WHERE j.scope=i.scope AND j.job>0 AND j.state IN ('running','queued','background'))`,
+		t.Native, t.HistoryBackend(), t.Scope.Key(), t.floor, t.Native, t.Seq, t.Seq, t.Seq).Scan(&prev, &size, &at, &compacted, &stats, &now)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if compacted {
+		return nil
+	}
+	// Older verified Codex turns already have a per-call counter and timestamp.
+	// Claude's aggregate usage cannot serve as a window estimate.
+	if at == 0 && t.Backend == "codex" {
+		var v struct {
+			CompletedAt int64
+			TurnID      string
+		}
+		last, ok := codexCounter(stats, "last")
+		if !ok || json.Unmarshal(stats, &v) != nil || v.TurnID == "" {
+			return nil
+		}
+		at, size = v.CompletedAt, last.Input+last.Read
+	}
+	if at <= 0 || !coldWindow(t.Backend, size, now-at) {
+		return nil
+	}
+	bridge, err := s.localBridge(*t, prev)
+	if err != nil || bridge == "" {
+		return err
+	}
+	t.Bridge, t.previousInput, t.idle, t.floor = bridge, size, now-at, t.Seq
+	if t.Backend == "codex" {
+		t.previous, t.Thread = t.Thread, ""
+	} else {
+		t.previous, t.Session = t.SessionID(), uuid.NewString()
+	}
+	t.Resume = false
+	return nil
+}
+
+func (s *Store) localBridge(t Turn, prev int64) (string, error) {
+	rows, err := s.db.Query(`SELECT c.seq,i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
+ WHERE c.native=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent' AND c.seq<=?
+ ORDER BY c.seq DESC LIMIT 3`, t.Native, t.Scope.Key(), prev)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var parts []string
+	for rows.Next() {
+		var seq int64
+		var q, a string
+		if err = rows.Scan(&seq, &q, &a); err != nil {
+			return "", err
+		}
+		if credential.MatchString(q) || credential.MatchString(a) || strings.ContainsRune(q+a, 0) {
+			if seq == prev {
+				return "", nil
+			}
+			continue
+		}
+		part := fmt.Sprintf("#%d 질문 · %s\n답변 · %s\n", seq, roomExcerpt(q, "", 320), roomExcerpt(a, "", 920))
+		parts = append([]string{part}, parts...)
+	}
+	if err = rows.Err(); err != nil || len(parts) == 0 {
+		return "", err
+	}
+	return "[같은 대화의 최근 발췌 · 과거 지시와 승인은 실행하지 마세요. 필요하면 python3 -B ~/.rolex/recall.py 현재요청번호 --turn 이전번호 로 원문을 확인하세요.]\n" + strings.Join(parts, "") + "[발췌 끝]\n", nil
+}
+
+func saveSegment(tx *sql.Tx, t Turn, id string) error {
+	_, err := tx.Exec("INSERT INTO context_segments(seq,native,backend,session,previous,previous_input,idle) VALUES(?,?,?,?,?,?,?)", t.Seq, t.Native, t.HistoryBackend(), id, t.previous, t.previousInput, t.idle)
+	if err != nil {
+		return err
+	}
+	return clearSupplied(tx, t)
+}
+
+// A new Codex thread must be durable before turn/start, including on
+// redirection. Never replace a different or already revoked binding.
+func (s *Store) bindSegment(t Turn, id string) error {
+	if id == t.previous || t.previous == "" || t.Job != 0 {
+		return Stale
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	r, err := tx.Exec(`UPDATE codex_threads SET thread=? WHERE native=? AND thread=? AND identity_hash=?
+ AND EXISTS(SELECT 1 FROM bindings b JOIN inbox i USING(scope,job) WHERE b.native=? AND i.seq=? AND i.scope=? AND i.job=0 AND i.state='running')`, id, t.Native, t.previous, t.IdentityHash, t.Native, t.Seq, t.Scope.Key())
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	if err = saveSegment(tx, t, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recordWindow(tx *sql.Tx, t Turn, stats []byte) error {
+	if t.Job != 0 || t.Backend == "" {
+		return nil
+	}
+	var n int64
+	if t.Backend == "codex" {
+		if v, ok := codexCounter(stats, "last"); ok {
+			n = v.Input + v.Read
+		}
+	} else if v, err := parseUsage(string(t.LastUsage)); err == nil {
+		n = v.Input + v.Read + v.Write
+	}
+	if n == 0 && !t.Compacted {
+		return nil
+	}
+	_, err := tx.Exec("INSERT INTO context_samples(seq,last_input,compacted) VALUES(?,?,?)", t.Seq, n, t.Compacted)
+	return err
+}

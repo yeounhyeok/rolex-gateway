@@ -109,6 +109,24 @@ def build(root, history_root, force=False):
         Path(tmp).unlink(missing_ok=True)
 
 
+def delivered_turn(root, seq, prior):
+    """Expand a bridge only from a live chat in the same logical conversation."""
+    with closing(readonly(root/'rolex.db')) as db:
+        row = db.execute("""SELECT i.body,o.body FROM inbox live
+            JOIN bindings b ON b.scope=live.scope AND b.job=live.job
+            JOIN confirmed_turns c ON c.native=b.native
+            JOIN inbox i ON i.seq=c.seq AND i.scope=live.scope AND i.job=0
+            JOIN outbox o ON i.seq=o.seq
+            WHERE live.seq=? AND live.job=0 AND live.state='running' AND live.cmd=''
+            AND i.seq=? AND i.seq<live.seq AND i.cmd='' AND i.state='done' AND o.state='sent'
+            AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.job=0
+                AND n.seq>i.seq AND n.seq<live.seq AND n.cmd IN ('/new','/stop'))""",
+                         (seq, prior)).fetchone()
+    if not row or not all(clean(x) for x in row):
+        raise ValueError('turn unavailable')
+    return json.dumps(dict(question=row[0], answer=row[1]), ensure_ascii=False)
+
+
 def search(root, seq, keys, offset=0, count=5, automatic=False):
     keys = list(dict.fromkeys(k.lower().strip() for k in keys if 2<=len(k.strip())<=80 and clean(k)))[:5]
     if not keys or not 0<=offset<=5000:
@@ -179,9 +197,12 @@ if __name__=='__main__':
     parser.add_argument('phrase',nargs='?')
     parser.add_argument('--offset',type=int,default=0)
     parser.add_argument('--auto',action='store_true')
+    parser.add_argument('--turn',type=int)
     args=parser.parse_args()
     if args.build:
         build(ROOT,ROOT/'history',args.force)
+    elif args.turn is not None:
+        print(delivered_turn(ROOT,args.seq,args.turn))
     else:
         terms=[args.phrase] if args.phrase else json.load(sys.stdin)
         print('\n'.join(search(ROOT,args.seq,terms,args.offset,3 if args.auto else 8,args.auto)))

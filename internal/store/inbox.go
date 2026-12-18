@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 //go:embed schema.sql
@@ -27,11 +28,15 @@ type Store struct {
 	lock *os.File
 }
 type Action struct {
+	CollectFor               time.Duration
 	Seq, Job                 int64
 	Duplicate, Stop, Ignored bool
 	Queued                   bool // plain chat text waiting for its turn
 }
 type Turn struct {
+	Segment
+	LastUsage              json.RawMessage
+	Retained               map[[32]byte]bool
 	Learn, Tools, Recovery bool
 	Followup               bool // first assistant turn after a background command exits
 	Skill, Question        string
@@ -347,6 +352,23 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 			return a, e
 		}
 	}
+	if a.Job == 0 && (in.Force || in.Command == "/now") {
+		if _, e = tx.Exec("UPDATE chat_flags SET ready_ms=0 WHERE ready_ms>0 AND seq IN (SELECT seq FROM inbox WHERE scope=? AND state='queued' AND job=0)", key); e != nil {
+			return a, e
+		}
+	}
+	// Cancel immediately, but collect a burst of corrections before starting a
+	// replacement CLI. No sleep in a worker and no sliding deadline.
+	if a.Job == 0 && a.Queued && (a.Stop || in.ReplyID != 0 || in.Wait || in.Force) {
+		var ready int64
+		if a.Stop && !in.Force && in.FileID == "" {
+			a.CollectFor = 650 * time.Millisecond
+			ready = time.Now().Add(a.CollectFor).UnixMilli()
+		}
+		if _, e = tx.Exec("INSERT INTO chat_flags(seq,ready_ms) VALUES(?,?)", a.Seq, ready); e != nil {
+			return a, e
+		}
+	}
 	if _, e = tx.Exec(`UPDATE inbox SET job=?,state=? WHERE seq=?`, a.Job, state, a.Seq); e != nil {
 		return a, e
 	}
@@ -391,7 +413,11 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 		return t, e
 	}
 	defer tx.Rollback()
-	e = tx.QueryRow(`SELECT seq,scope,job,body,cmd,src FROM inbox q WHERE state='queued' AND (?=0 OR (?=1 AND job=0) OR (?=2 AND job>0)) AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.scope=q.scope AND r.job=q.job AND r.state='running') ORDER BY seq LIMIT 1`, lane, lane, lane).Scan(&t.Seq, &k, &t.Job, &t.Text, &cmd, &t.Source)
+	now := time.Now().UnixMilli()
+	e = tx.QueryRow(`SELECT seq,scope,job,body,cmd,src FROM inbox q WHERE state='queued' AND (?=0 OR (?=1 AND job=0) OR (?=2 AND job>0))
+ AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.scope=q.scope AND r.job=q.job AND r.state='running')
+ AND (q.job!=0 OR NOT EXISTS(SELECT 1 FROM inbox w JOIN chat_flags f USING(seq) WHERE w.state='queued' AND w.scope=q.scope AND w.job=0 AND w.seq<=q.seq AND f.ready_ms>? AND f.ready_ms<=?))
+ ORDER BY seq LIMIT 1`, lane, lane, lane, now, now+1000).Scan(&t.Seq, &k, &t.Job, &t.Text, &cmd, &t.Source)
 	if e != nil {
 		return t, e
 	}
@@ -543,16 +569,16 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 				return e
 			}
 		}
-		if t.Compacted {
-			if _, e = tx.Exec("DELETE FROM supplied WHERE native=? AND CASE WHEN name LIKE 'codex:%' THEN 'codex' WHEN name LIKE 'anthropic-api:%' THEN 'anthropic-api' WHEN name LIKE 'claude-alt:%' THEN 'claude-alt' ELSE 'claude' END=?", t.Native, defaultHistory(t)); e != nil {
+		if t.Bridge != "" && t.Backend != "codex" {
+			if e = saveSegment(tx, t, t.Session); e != nil {
 				return e
 			}
-			t.Supplied = nil
 		}
-		for name, digest := range t.Supplied {
-			if _, e = tx.Exec(`INSERT INTO supplied(native,name,digest) VALUES(?,?,?) ON CONFLICT(native,name) DO UPDATE SET digest=excluded.digest`, t.Native, t.SourceKey(name), digest); e != nil {
-				return e
-			}
+		if e = recordWindow(tx, t, stats); e != nil {
+			return e
+		}
+		if e = saveSupplied(tx, t); e != nil {
+			return e
 		}
 		_, e = tx.Exec(`UPDATE bindings SET opened=1 WHERE native=?`, t.Native)
 	} else {

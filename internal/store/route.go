@@ -52,6 +52,11 @@ func (t Turn) PoolKey() string {
 		return t.Native
 	}
 	key := t.Native + ":" + t.HistoryBackend() + ":" + t.Model
+	if t.Session != "" {
+		key += ":" + t.Session
+	} else if t.Backend == "codex" && t.floor > 0 {
+		key += ":segment:" + strconv.FormatInt(t.floor, 10)
+	}
 	if t.Revision != "" {
 		key += ":" + t.Revision
 	}
@@ -90,6 +95,9 @@ func (s *Store) BindCodex(t Turn, id string) error {
 	if t.Backend != "codex" || t.IdentityHash == "" || id == "" {
 		return NoAccount
 	}
+	if t.Bridge != "" {
+		return s.bindSegment(t, id)
+	}
 	r, e := s.db.Exec(`INSERT INTO codex_threads(native,thread,identity_hash)
  SELECT b.native,?,? FROM bindings b JOIN inbox i USING(scope,job)
  WHERE i.seq=? AND i.state='running' AND b.scope=? AND b.job=? AND b.native=?`, id, t.IdentityHash, t.Seq, t.Scope.Key(), t.Job, t.Native)
@@ -105,6 +113,9 @@ func (s *Store) BindCodex(t Turn, id string) error {
 // Only exchanges actually delivered in this conversation since the target
 // backend last answered qualify. Excludes commands, tools, jobs and raw logs.
 func (s *Store) Handoff(t Turn) (string, error) {
+	if t.Bridge != "" {
+		return t.Bridge, nil
+	}
 	if t.Job != 0 || t.Command != "" || t.Backend == "" {
 		return "", nil
 	}

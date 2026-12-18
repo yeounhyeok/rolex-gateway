@@ -377,6 +377,7 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 	mu.Lock()
 	turn = start.Turn.ID
 	mu.Unlock()
+	defer s.interrupted(ctx, start.Turn.ID)
 	compacted := false
 	model := s.Model
 	var answer string
@@ -402,7 +403,11 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			if p.Turn.Status != "completed" || strings.TrimSpace(answer) == "" {
 				return zero, backend.ErrProtocol
 			}
-			return backend.Result{Text: answer, Model: model, Usage: s.metered(ctx, start.Turn.ID, stats), Compacted: compacted}, ctx.Err()
+			result := backend.Result{Text: answer, Model: model, Usage: s.metered(ctx, start.Turn.ID, stats), Compacted: compacted}
+			if compacted {
+				result.Retained = s.retained(start.Turn.ID)
+			}
+			return result, ctx.Err()
 		}
 		if p.TurnID != start.Turn.ID {
 			continue

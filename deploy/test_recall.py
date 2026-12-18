@@ -8,6 +8,35 @@ import recall
 
 
 class SearchTest(unittest.TestCase):
+    def test_delivered_turn(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with sqlite3.connect(root/'rolex.db') as db:
+                db.executescript("""CREATE TABLE inbox(seq,scope,job,cmd,state,body);
+                   CREATE TABLE bindings(scope,job,native);
+                   CREATE TABLE confirmed_turns(seq,native);
+                   CREATE TABLE outbox(seq,state,body);
+                   INSERT INTO inbox VALUES(1,'here',0,'','done','question'),
+                      (2,'here',0,'/status','done',''),(3,'here',0,'','running','active');
+                   INSERT INTO bindings VALUES('here',0,'id');
+                   INSERT INTO confirmed_turns VALUES(1,'id');
+                   INSERT INTO outbox VALUES(1,'sent','long answer');""")
+            self.assertEqual('long answer',json.loads(recall.delivered_turn(root,3,1))['answer'])
+            with sqlite3.connect(root/'rolex.db', isolation_level=None) as db:
+                for sql in ["UPDATE inbox SET scope='other' WHERE seq=1",
+                            "UPDATE inbox SET job=9 WHERE seq=1",
+                            "UPDATE confirmed_turns SET native='old'",
+                            "UPDATE inbox SET cmd='/new' WHERE seq=2",
+                            "UPDATE inbox SET state='done' WHERE seq=3",
+                            "UPDATE outbox SET state='pending'",
+                            "UPDATE outbox SET body='password=hidden'"]:
+                    before = list(db.iterdump())
+                    db.execute(sql)
+                    with self.assertRaises(ValueError,msg=sql):
+                        recall.delivered_turn(root,3,1)
+                    db.executescript('DROP TABLE inbox;DROP TABLE bindings;DROP TABLE confirmed_turns;DROP TABLE outbox;')
+                    db.executescript('\n'.join(before))
+
     def test_scoped_search(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

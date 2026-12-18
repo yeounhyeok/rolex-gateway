@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -36,6 +33,10 @@ func (u counts) rpc() obj {
 }
 
 func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) map[string]json.RawMessage {
+	return ledgerCounters(data, thread, turn, stats, false)
+}
+
+func ledgerCounters(data []byte, thread, turn string, stats json.RawMessage, partial bool) map[string]json.RawMessage {
 	// A completed marker prevents adopting an intermediate tool call while
 	// the writer is flushing. Never keep prompts, command data or paths.
 	complete := false
@@ -67,7 +68,7 @@ func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) map[st
 			complete = true
 			continue
 		}
-		if !complete || event.Type != "token_usage_record" || p.Thread != thread {
+		if (!complete && !partial) || event.Type != "token_usage_record" || p.Thread != thread {
 			continue
 		}
 		if !p.Last.valid() || !p.Step.valid() || !p.Total.valid() || !p.Total.covers(p.Step) || !p.Step.covers(p.Last) {
@@ -88,13 +89,40 @@ func ledgerStats(data []byte, thread, turn string, stats json.RawMessage) map[st
 	return nil
 }
 
-func (s *Stream) metered(ctx context.Context, turn string, stats json.RawMessage) json.RawMessage {
-	dir := filepath.Join(s.Config.Home, ".codex", "sessions")
-	rel, err := filepath.Rel(dir, s.path)
-	if err != nil || !filepath.IsLocal(rel) || !strings.HasSuffix(rel, "-"+s.Thread+".jsonl") {
-		return stats
+type onInterrupt struct{}
+
+// The stream can outlive a request. Keep the observer on the exact Send,
+// never on the pooled stream or the closure that first opened it.
+func WithInterrupted(ctx context.Context, observe func([]byte)) context.Context {
+	return context.WithValue(ctx, onInterrupt{}, observe)
+}
+
+func (s *Stream) interrupted(ctx context.Context, turn string) {
+	observe, _ := ctx.Value(onInterrupt{}).(func([]byte))
+	if ctx.Err() == nil || observe == nil || turn == "" {
+		return
 	}
-	f, err := os.OpenInRoot(dir, rel)
+	f, err := s.ledger()
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	size := info.Size()
+	b := make([]byte, min(size, 2<<20))
+	if _, err = f.ReadAt(b, size-int64(len(b))); err != nil {
+		return
+	}
+	if counters := ledgerCounters(b, s.Thread, turn, nil, true); counters != nil {
+		observe(counters["turn"])
+	}
+}
+
+func (s *Stream) metered(ctx context.Context, turn string, stats json.RawMessage) json.RawMessage {
+	f, err := s.ledger()
 	if err != nil {
 		return stats
 	}

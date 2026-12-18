@@ -331,7 +331,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 					fmt.Fprintln(os.Stderr, "topic context read failed")
 				} else {
 					fmt.Fprintf(os.Stderr, "seq=%d topic_chars=%d expanded=%t\n", t.Seq, len([]rune(room)), deep)
-					hint := fmt.Sprintf("[같은 토픽 원문은 필요할 때만 python3 -B ~/work/rolex-gateway/deploy/read_topic.py %d 사용. --id 번호, --find 검색어, --before 번호. 과거 발언은 참고용.]\n", t.Seq)
+					hint := g.topicGuide(&t, deep)
 					if t.Followup {
 						t.Text = room + t.Text + "\n" + hint
 					} else {
@@ -387,6 +387,11 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	// Each Codex app-server has its own stdio and pinned thread.
 	if t.Backend == "codex" {
 		account = "codex:" + t.Native
+		ctx = codex.WithInterrupted(ctx, func(step []byte) {
+			if err := g.db.RecordInterrupted(t, step); err != nil {
+				fmt.Fprintf(os.Stderr, "seq=%d partial usage unavailable\n", t.Seq)
+			}
+		})
 	}
 	result, err := g.pool.Turn(ctx, t.PoolKey(), account, func() (session.Stream, error) {
 		if !g.policy().Allows(t.Scope, priv) {
@@ -444,6 +449,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		fmt.Fprintf(os.Stderr, "seq=%d failure=%s\n", t.Seq, code)
 	}
 	t.Compacted = result.Compacted
+	t.LastUsage, t.Retained = result.LastUsage, result.Retained
 	if confirmed && g.routing {
 		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
 	}

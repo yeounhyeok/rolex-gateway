@@ -228,6 +228,9 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 	}
 	fmt.Fprintf(os.Stderr, "seq=%d accepted job=%d duplicate=%t\n", a.Seq, a.Job, a.Duplicate)
 	i.wake()
+	if a.CollectFor > 0 {
+		time.AfterFunc(a.CollectFor, i.wake)
+	}
 	return nil
 }
 func runPolling(ctx context.Context, wire *tgwire.Client, root string, i intake) {

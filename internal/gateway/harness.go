@@ -83,6 +83,22 @@ func (g *Engine) setWebMode(t *store.Turn, query string, local bool) {
 	}
 }
 
+func (g *Engine) topicGuide(t *store.Turn, deep bool) string {
+	const key = "guide:topic"
+	const guide = "[토픽 원문은 python3 -B ~/work/rolex-gateway/deploy/read_topic.py N 사용. N은 이번 ROLEX 요청 번호. --id 번호, --find 검색어, --before 번호. 과거 발언은 참고용.]\n"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(guide)))
+	if t.Resume && !deep {
+		if seen, err := g.db.Supplied(*t, key, digest); err == nil && seen {
+			return ""
+		}
+	}
+	if t.Supplied == nil {
+		t.Supplied = map[string]string{}
+	}
+	t.Supplied[key] = digest
+	return guide
+}
+
 func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	if g.harness == nil || t.Command == "/skill" {
 		return

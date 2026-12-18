@@ -17,6 +17,25 @@ type NativeUsage struct {
 
 var ErrUnmetered = errors.New("no verified usage")
 
+func (s *Store) RecordInterrupted(t Turn, step []byte) error {
+	if t.Backend != "codex" || !json.Valid(step) {
+		return ErrUnmetered
+	}
+	stats, err := json.Marshal(map[string]json.RawMessage{"turn": step})
+	if err != nil {
+		return err
+	}
+	v, ok := codexCounter(stats, "turn")
+	if !ok || v.Output <= 0 || v.Input+v.Read <= 0 {
+		return ErrUnmetered
+	}
+	_, err = s.db.Exec(`INSERT OR IGNORE INTO partial_usage(seq,fresh,cached,generated)
+ SELECT i.seq,?,?,? FROM inbox i JOIN turn_account a USING(seq) WHERE i.seq=? AND i.scope=? AND i.job=?
+ AND i.state IN ('redirected','cancelled') AND a.slot='codex' AND NOT EXISTS(SELECT 1 FROM usage WHERE seq=i.seq)`,
+		v.Input, v.Read, v.Output, t.Seq, t.Scope.Key(), t.Job)
+	return err
+}
+
 func parseUsage(stats string) (NativeUsage, error) {
 	var v NativeUsage
 	var fields map[string]json.RawMessage

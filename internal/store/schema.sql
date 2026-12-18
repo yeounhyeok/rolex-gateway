@@ -29,6 +29,9 @@ CREATE TRIGGER IF NOT EXISTS clock_stop AFTER UPDATE OF state ON inbox WHEN OLD.
  DELETE FROM job_clock WHERE seq=NEW.seq; END;
 CREATE TABLE IF NOT EXISTS receipts(scope TEXT NOT NULL,job INTEGER NOT NULL,summary TEXT NOT NULL,PRIMARY KEY(scope,job));
 CREATE TABLE IF NOT EXISTS usage(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),stats TEXT NOT NULL);
+-- Lower bounds on interrupted Codex calls, never mixed with completed usage.
+CREATE TABLE IF NOT EXISTS partial_usage(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),
+ fresh INTEGER NOT NULL,cached INTEGER NOT NULL,generated INTEGER NOT NULL);
 -- Presentation metadata stays outside the text used for context and handoffs.
 CREATE TABLE IF NOT EXISTS answer_models(seq INTEGER PRIMARY KEY REFERENCES inbox(seq) ON DELETE CASCADE,label TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_queue(uid INTEGER PRIMARY KEY,payload TEXT);
@@ -40,6 +43,22 @@ CREATE INDEX IF NOT EXISTS scope_routes ON route_changes(scope,seq);
 CREATE TABLE IF NOT EXISTS codex_threads(native TEXT PRIMARY KEY REFERENCES bindings(native) ON DELETE CASCADE,thread TEXT NOT NULL UNIQUE,identity_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS confirmed_turns(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),native TEXT NOT NULL REFERENCES bindings(native) ON DELETE CASCADE,backend TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS confirmed_backend ON confirmed_turns(native,backend,seq);
+-- One model call, not a sum over all tool calls. No prompt or message text.
+CREATE TABLE IF NOT EXISTS context_samples(
+ seq INTEGER PRIMARY KEY REFERENCES inbox(seq), last_input INTEGER NOT NULL,
+ completed INTEGER NOT NULL DEFAULT(unixepoch()), compacted INTEGER NOT NULL);
+-- Physical transcripts can change without changing the Telegram conversation,
+-- other logins, the default route, or numbered jobs.
+CREATE TABLE IF NOT EXISTS context_segments(
+ seq INTEGER PRIMARY KEY REFERENCES inbox(seq), native TEXT NOT NULL REFERENCES bindings(native) ON DELETE CASCADE,
+ backend TEXT NOT NULL, session TEXT NOT NULL, previous TEXT NOT NULL,
+ previous_input INTEGER NOT NULL, idle INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS latest_segment ON context_segments(native,backend,seq);
+CREATE TABLE IF NOT EXISTS chat_flags(
+ seq INTEGER PRIMARY KEY REFERENCES inbox(seq), ready_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS input_proof(
+ native TEXT NOT NULL,name TEXT NOT NULL,proof BLOB NOT NULL CHECK(length(proof)=32),
+ PRIMARY KEY(native,name),FOREIGN KEY(native,name) REFERENCES supplied(native,name) ON DELETE CASCADE);
 
 -- Observed forum speech is reference data only. No row here enters the job queue.
 CREATE TABLE IF NOT EXISTS topic_lines(

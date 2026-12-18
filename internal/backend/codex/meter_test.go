@@ -28,6 +28,25 @@ func TestMeterIncludesCompaction(t *testing.T) {
 	if err := os.WriteFile(s.path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	var partial []byte
+	observer := WithInterrupted(cancelled, func(step []byte) { partial = step })
+	s.interrupted(observer, "other")
+	if len(partial) > 0 {
+		t.Fatal("accepted unrelated partial usage")
+	}
+	if err := os.WriteFile(s.path, line, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.interrupted(observer, "t")
+	var observed struct{ InputTokens, CachedInputTokens, OutputTokens int }
+	if json.Unmarshal(partial, &observed) != nil || observed.InputTokens != 2835148 || observed.CachedInputTokens != 2724675 || observed.OutputTokens != 20798 {
+		t.Fatal("bad interrupted counters")
+	}
+	if err := os.WriteFile(s.path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
 	b := s.metered(context.Background(), "t", rpc)
 	var m struct {
 		Total, Turn, RpcTotal struct{ InputTokens, OutputTokens int }
