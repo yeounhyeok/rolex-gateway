@@ -9,7 +9,7 @@ import (
 )
 
 type Result struct {
-	LastUsage json.RawMessage   `json:"-"` // one Claude call, never its aggregate
+	LastUsage json.RawMessage   `json:"-"` // one Claude or agy call, never its aggregate
 	Retained  map[[32]byte]bool `json:"-"` // exact Codex inputs surviving compaction
 	Model     string            `json:"-"` // from the final assistant event or the verified RPC thread
 	Compacted bool              `json:"-"`

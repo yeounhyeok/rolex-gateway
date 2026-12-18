@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"rolex/internal/backend/agy"
 	"rolex/internal/backend/codex"
+	"rolex/internal/continuity"
 	"rolex/internal/session"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
@@ -181,5 +182,45 @@ func TestAgyPickerAndStatus(t *testing.T) {
 	g.agy = agy.Config{}
 	if v := send("/backend agy"); !strings.Contains(v.Body, "유지") {
 		t.Fatal(v)
+	}
+}
+
+func TestAgyWebModeChangesKeepOneProcess(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	opens := 0
+	p := policy()
+	rule := p.Chats[-20]
+	rule.Profile = "main"
+	p.Chats[-20] = rule
+	g := New(db, func() telegram.Policy { return p }, func(v store.Turn) (session.Stream, error) {
+		opens++
+		return stub{}, db.BindAgy(v, "test-session", "test-digest")
+	})
+	defer g.Close()
+	g.yolo = true
+	g.history = &privateHistory{}
+	g.prepare = func(v *store.Turn) error { return db.PinAgy(v, "fake") }
+	g.model = "sonnet"
+	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
+	g.harness = &harness{lib: &continuity.Library{Hermes: t.TempDir(), Repo: t.TempDir()}, guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{}))
+	must(t, g.EnableAgy(agy.Config{Default: "gemini-a", Identity: "fake", Models: []string{"gemini-a"}}))
+	input(t, g, update(1, "/backend agy"))
+	deliver(t, g, 101)
+	for i, local := range []bool{false, true, true, true, false, true} {
+		id := int64(i + 2)
+		q := "웹 검색"
+		if local {
+			q = "chat.yeoun.org 상태 점검"
+		}
+		input(t, g, update(id, q))
+		must(t, g.Work(context.Background()))
+		d := deliver(t, g, 100+id)
+		if strings.Contains(d.Body, "이번 요청은 로컬 자료만") != local {
+			t.Fatalf("turn %d missing local guard or leaked it into a web request", i)
+		}
+	}
+	if opens != 1 {
+		t.Fatalf("opened %d processes", opens)
 	}
 }

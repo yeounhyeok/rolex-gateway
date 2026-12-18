@@ -36,6 +36,14 @@ func (s *Store) RecordInterrupted(t Turn, step []byte) error {
 	return err
 }
 
+// Older agy rows contain cumulative, double-subtracted counters.
+func agyMetered(stats []byte) bool {
+	var h struct {
+		Version int `json:"agy_version"`
+	}
+	return json.Unmarshal(stats, &h) == nil && h.Version == 2
+}
+
 func parseUsage(stats string) (NativeUsage, error) {
 	var v NativeUsage
 	var fields map[string]json.RawMessage
@@ -65,6 +73,9 @@ func (s *Store) UsageFor(scope telegram.Scope, seq int64, slot string) (NativeUs
 		if v, ok := codexCounter([]byte(stats), "turn"); ok && v.Output > 0 && v.Input+v.Read > 0 {
 			return v, nil
 		}
+		return NativeUsage{}, ErrUnmetered
+	}
+	if slot == "agy" && !agyMetered([]byte(stats)) {
 		return NativeUsage{}, ErrUnmetered
 	}
 	return parseUsage(stats)

@@ -36,13 +36,15 @@ func chatTurn(t *testing.T, db *Store, scope telegram.Scope, p telegram.Policy, 
 }
 
 func TestColdSegments(t *testing.T) {
-	for _, engine := range []string{"codex", "claude", "anthropic-api", "claude-alt"} {
+	for _, engine := range []string{"codex", "claude", "anthropic-api", "claude-alt", "agy"} {
 		t.Run(engine, func(t *testing.T) {
 			db, scope, p := chatDB(t)
 			pin := func(v *Turn) {
 				v.Backend = engine
 				v.Model = "fixture"
 				switch engine {
+				case "agy":
+					ensure(t, db.PinAgy(v, "account"))
 				case "codex":
 					ensure(t, db.PinCodex(v, "account"))
 				case "anthropic-api":
@@ -57,9 +59,11 @@ func TestColdSegments(t *testing.T) {
 			pin(&first)
 			if first.Backend == "codex" {
 				ensure(t, db.BindCodex(first, "first-thread"))
+			} else if engine == "agy" {
+				ensure(t, db.BindAgy(first, "first-thread", "guide-1"))
 			}
 			first.Supplied = map[string]string{"ref:note": "d"}
-			old := []byte(`{"last":{"inputTokens":92000,"cachedInputTokens":91000,"outputTokens":100},"input_tokens":300,"cache_read_input_tokens":98000,"cache_creation_input_tokens":400,"output_tokens":300}`)
+			old := []byte(`{"agy_version":2,"last":{"inputTokens":92000,"cachedInputTokens":91000,"outputTokens":100},"input_tokens":300,"cache_read_input_tokens":98000,"cache_creation_input_tokens":400,"output_tokens":300}`)
 			first.LastUsage = old
 			ensure(t, db.Finish(first, "previous answer", old, true))
 			d, err := db.TakeDelivery()
@@ -102,17 +106,24 @@ func TestColdSegments(t *testing.T) {
 			if err != nil || seen {
 				t.Fatal("old digest hid a required document")
 			}
-			if engine == "codex" {
-				if next.Thread != "" {
+			if engine == "codex" || engine == "agy" {
+				bind := db.BindCodex
+				if engine == "agy" {
+					bind = func(v Turn, id string) error { return db.BindAgy(v, id, "") }
+				}
+				if next.Thread != "" || next.PromptHash != "" {
 					t.Fatal("resumed old thread")
 				}
 				bad := next
 				bad.IdentityHash = "foreign"
-				if db.BindCodex(bad, "bad") != Stale {
+				if bind(bad, "bad") != Stale {
 					t.Fatal("wrong account accepted")
 				}
-				ensure(t, db.BindCodex(next, "new-thread"))
-				if db.BindCodex(next, "other") != Stale {
+				ensure(t, bind(next, "new-thread"))
+				if engine == "agy" {
+					ensure(t, db.BindAgy(next, "new-thread", "guide-2"))
+				}
+				if bind(next, "other") != Stale {
 					t.Fatal("replaced twice")
 				}
 			} else if next.SessionID() == first.SessionID() || next.SessionID() == "" {
@@ -124,7 +135,7 @@ func TestColdSegments(t *testing.T) {
 			if latest.PoolKey() != next.PoolKey() {
 				t.Fatal("physical session not reused")
 			}
-			if !latest.Resume || latest.Bridge != "" || latest.SessionID() != next.SessionID() || engine == "codex" && latest.Thread != "new-thread" {
+			if !latest.Resume || latest.Bridge != "" || latest.SessionID() != next.SessionID() || (engine == "codex" || engine == "agy") && latest.Thread != "new-thread" || engine == "agy" && latest.PromptHash != "guide-2" {
 				t.Fatal("wrong resumed transcript")
 			}
 			if seen, err = db.Supplied(latest, "ref:note", "d"); err != nil || seen {
@@ -227,5 +238,40 @@ func TestBurstHoldsOnlyItsOwnConversation(t *testing.T) {
 	ensure(t, err)
 	if w.Text != "replacement" {
 		t.Fatal("deadline did not expire")
+	}
+}
+
+func TestAgyRefusalKeepsConfirmedConversationAndMeter(t *testing.T) {
+	db, scope, p := chatDB(t)
+	first := chatTurn(t, db, scope, p, 1, "hello")
+	first.Backend = "agy"
+	ensure(t, db.PinAgy(&first, "account"))
+	ensure(t, db.BindAgy(first, "thread", "guide"))
+	legacy := []byte(`{"input_tokens":100,"cache_read_input_tokens":800,"cache_creation_input_tokens":0,"output_tokens":10}`)
+	if _, ok := db.turnUsage(first, legacy); ok {
+		t.Fatal("legacy counters used for plan")
+	}
+	stats := []byte(`{"agy_version":2,"input_tokens":2300,"cache_read_input_tokens":48000,"cache_creation_input_tokens":0,"output_tokens":100}`)
+	first.LastUsage = legacy
+	ensure(t, db.Finish(first, "ok", stats, true))
+	v, err := db.UsageFor(scope, first.Seq, "agy")
+	ensure(t, err)
+	if u, ok := db.turnUsage(first, stats); !ok || u != v || u.Input != 2300 || u.Read != 48000 || u.Output != 100 {
+		t.Fatal("incorrect turn usage", u)
+	}
+	var window int
+	ensure(t, db.db.QueryRow("SELECT last_input FROM context_samples WHERE seq=?", first.Seq).Scan(&window))
+	if window != 900 {
+		t.Fatal("turn aggregate used as window", window)
+	}
+	second := chatTurn(t, db, scope, p, 2, "test")
+	second.Backend = "agy"
+	ensure(t, db.PinAgy(&second, "account"))
+	ensure(t, db.ProviderRefused(second, false))
+	next := chatTurn(t, db, scope, p, 3, "계속")
+	next.Backend = "agy"
+	ensure(t, db.PinAgy(&next, "account"))
+	if !next.Resume || next.Thread != "thread" || next.PromptHash != "guide" {
+		t.Fatal("lost previous binding on capacity refusal")
 	}
 }

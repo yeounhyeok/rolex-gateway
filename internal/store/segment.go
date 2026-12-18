@@ -33,7 +33,7 @@ func coldWindow(backend string, input, idle int64) bool {
 	switch backend {
 	case "codex":
 		return input >= 65536 && idle >= 4*3600
-	case "claude", "anthropic-api":
+	case "claude", "anthropic-api", "agy":
 		return input >= 32768 && idle >= 90*60
 	}
 	return false
@@ -62,7 +62,7 @@ func (s *Store) PrepareSegment(t *Turn) error {
 		return err
 	}
 	if id != "" {
-		if t.Backend == "codex" {
+		if t.Backend == "codex" || t.Backend == "agy" {
 			if id != t.Thread {
 				return NoAccount
 			}
@@ -102,7 +102,7 @@ func (s *Store) PrepareSegment(t *Turn) error {
 	if err != nil {
 		return err
 	}
-	if compacted {
+	if compacted || t.Backend == "agy" && !agyMetered(stats) {
 		return nil
 	}
 	// Older verified Codex turns already have a per-call counter and timestamp.
@@ -126,8 +126,9 @@ func (s *Store) PrepareSegment(t *Turn) error {
 		return err
 	}
 	t.Bridge, t.previousInput, t.idle, t.floor = bridge, size, now-at, t.Seq
-	if t.Backend == "codex" {
+	if t.Backend == "codex" || t.Backend == "agy" {
 		t.previous, t.Thread = t.Thread, ""
+		t.PromptHash = ""
 	} else {
 		t.previous, t.Session = t.SessionID(), uuid.NewString()
 	}
@@ -173,8 +174,8 @@ func saveSegment(tx *sql.Tx, t Turn, id string) error {
 	return clearSupplied(tx, t)
 }
 
-// A new Codex thread must be durable before turn/start, including on
-// redirection. Never replace a different or already revoked binding.
+// Persist provider-generated thread IDs on bind. Never replace a different
+// or already revoked binding.
 func (s *Store) bindSegment(t Turn, id string) error {
 	if id == t.previous || t.previous == "" || t.Job != 0 {
 		return Stale
@@ -184,7 +185,11 @@ func (s *Store) bindSegment(t Turn, id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	r, err := tx.Exec(`UPDATE codex_threads SET thread=? WHERE native=? AND thread=? AND identity_hash=?
+	update := "UPDATE codex_threads SET thread=? WHERE native=? AND thread=?"
+	if t.Backend == "agy" {
+		update = "UPDATE agy_conversations SET conversation=?,prompt_hash='' WHERE native=? AND conversation=?"
+	}
+	r, err := tx.Exec(update+` AND identity_hash=?
  AND EXISTS(SELECT 1 FROM bindings b JOIN inbox i USING(scope,job) WHERE b.native=? AND i.seq=? AND i.scope=? AND i.job=0 AND i.state='running')`, id, t.Native, t.previous, t.IdentityHash, t.Native, t.Seq, t.Scope.Key())
 	if err != nil {
 		return err

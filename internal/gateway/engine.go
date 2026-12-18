@@ -352,7 +352,12 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			}
 			t.Text = h + interrupted + t.Text
 		}
-		ctx = backend.WithLocalOnly(ctx, t.LocalOnly)
+		// agy has a fixed tool set. A per-request search hint does not
+		// require tearing down the CLI and losing its warm conversation.
+		if t.Backend == agy.Name && t.LocalOnly {
+			t.Text = "[이번 요청은 로컬 자료만 확인하세요. 외부 웹 검색에 보내지 마세요.]\n" + t.Text
+		}
+		ctx = backend.WithLocalOnly(ctx, t.LocalOnly && t.Backend != agy.Name)
 	}
 	if mediaNote != "" {
 		t.Text = mediaNote + t.Text
@@ -434,6 +439,10 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	if errors.Is(err, claude.ErrAuthRefresh) || errors.Is(err, claude.ErrLimit) {
 		fmt.Fprintf(os.Stderr, "seq=%d slot=%s provider_refusal=%v\n", t.Seq, t.Slot, err)
 		return g.db.ProviderRefused(t, errors.Is(err, claude.ErrLimit))
+	}
+	if t.Backend == agy.Name && errors.Is(err, agy.ErrCapacityRefused) && ctx.Err() == nil {
+		fmt.Fprintf(os.Stderr, "seq=%d slot=agy provider_refusal=capacity\n", t.Seq)
+		return g.db.ProviderRefused(t, false)
 	}
 	confirmed := err == nil && ctx.Err() == nil
 	if g.live != nil {

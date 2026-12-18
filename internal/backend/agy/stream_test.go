@@ -33,7 +33,16 @@ for line in sys.stdin:
         continue
     if mode == "hang":
         import time; time.sleep(30)
+    if mode == "capacity":
+        out({"event":"result","result":{"conversation_id":cid,"status":"ERROR","error":"503 UNAVAILABLE"}})
+        continue
     out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command"}})
+    if mode == "late_capacity":
+        out({"event":"result","result":{"conversation_id":cid,"status":"ERROR","error":"503 UNAVAILABLE"}})
+        continue
+    if mode == "partial":
+        out({"event":"result","result":{"conversation_id":cid,"status":"SUCCESS","response":"fragment","finished_reason":"print_timeout"}})
+        continue
     out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "run_command"}})
     out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "안녕"}})
     out({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": "안녕", "usage": {"input_tokens": 1000, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 800, "total_tokens": 1025}}})
@@ -88,7 +97,7 @@ func TestNewConversationBindsOnceAndPrefixesGuide(t *testing.T) {
 		t.Fatalf("bindings %v", bound)
 	}
 	var u map[string]int64
-	if json.Unmarshal(res.Usage, &u) != nil || u["input_tokens"] != 200 || u["cache_read_input_tokens"] != 800 || u["output_tokens"] != 20 || u["cache_creation_input_tokens"] != 0 {
+	if json.Unmarshal(res.Usage, &u) != nil || u["input_tokens"] != 1000 || u["cache_read_input_tokens"] != 800 || u["output_tokens"] != 20 || u["cache_creation_input_tokens"] != 0 || res.LastUsage != nil {
 		t.Fatalf("usage %s", res.Usage)
 	}
 	lines := readLog(t, cfg)

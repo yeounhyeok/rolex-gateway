@@ -8,6 +8,7 @@ import subprocess
 import hashlib
 import shutil
 import json
+import re
 
 home=Path.home()
 root=home/'.rolex'
@@ -26,6 +27,22 @@ def install(file,path,mode=0o600):
         f.flush()
         os.fsync(f.fileno())
     tmp.replace(path)
+def agy_worker(proc, path, argv):
+    """Only a direct ROLEX stream reader qualifies. Its children are checked separately."""
+    if path != (home/'.local/bin/agy').resolve() or argv[0] != os.fsencode(home/'.local/bin/agy'):
+        return False
+    args = argv[1:]
+    if args[:1] == [b'--conversation'] and len(args) >= 2 and re.fullmatch(
+            rb'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', args[1]):
+        args = args[2:]
+    if (args[:1] != [b'--model'] or len(args) != 9 or not re.fullmatch(rb'[a-z0-9][a-z0-9.-]{2,80}',args[1])
+            or args[2:] != [b'--input-format', b'stream-json', b'--output-format', b'stream-json',
+                             b'--dangerously-skip-permissions', b'--disable-slash-commands', b'']):
+        return False
+    parent = subprocess.check_output(['systemctl','--user','show','--property=MainPID','--value',r],text=True).strip()
+    return (parent.isdigit() and int(parent)>1 and f'PPid:\t{parent}' in (proc/'status').read_text().splitlines()
+            and (proc/'cwd').readlink() == root/'scratch/agy')
+
 def workers_idle():
     """Detached subprocesses can outlive a timed-out or completed inbox entry."""
     group=subprocess.check_output(['systemctl','--user','show','--property=ControlGroup','--value',r],text=True).strip()
@@ -53,6 +70,14 @@ def workers_idle():
                 continue
             if path==(home/'.local/bin/claude').resolve() and (b'--max-turns' in argv or b'auth' in argv):
                 continue
+            if exe == 'agy':
+                try:
+                    if agy_worker(proc, path, argv):
+                        # A warm reader can stay alive for ten minutes after the last reply.
+                        db_idle()
+                        continue
+                except FileNotFoundError:
+                    continue
             raise SystemExit(f'active child process in ROLEX service (pid {pid}), deferring restart')
 
 def restart_check():

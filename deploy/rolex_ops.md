@@ -17,9 +17,11 @@ description: ROLEX 운영 지침, 핫 리로드, 재시작, 중단 복구, 모�
 
 ## 응답 지연 점검
 
-첫 문장이 늦으면 모델의 압축 시작·완료 이벤트, 첫 본문, 셸 실행과 Telegram 전송 시간을 구분하세요. 자동 압축은 모델별 유효 컨텍스트의 75%입니다. Codex는 시작·재개 시 적용한 창과 작업 기록의 `model_context_window`를 대조하세요. Claude 구독·API·예약 작업은 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75`를 확인하세요. 전체 환경 변수나 프롬프트를 출력하지 마세요.
+첫 문장이 늦으면 모델의 압축 시작·완료 이벤트, 첫 본문, 셸 실행과 Telegram 전송 시간을 구분하세요. 자동 압축은 모델별 유효 컨텍스트의 75%입니다. Codex는 시작·재개 시 적용한 창과 작업 기록의 `model_context_window`를 대조하세요. Claude 구독·API·예약 작업은 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75`를 확인하세요. ROLEX가 실행하는 agy는 `AGY_CLI_AUTO_COMPACT_OVERRIDE=75%`입니다. 전체 환경 변수나 프롬프트를 출력하지 마세요.
 
-같은 대화에서 새 실행 세션으로 넘어갔는지 확인하려면 `context_segments`의 요청 번호, 이전 입력 크기와 유휴 초를 보세요. 마지막 한 호출의 입력은 `context_samples.last_input`입니다. Claude 구독·API는 90분과 32,768토큰, Codex는 4시간과 65,536토큰을 모두 넘긴 독립 질문이 인계 후보입니다. 이전 문답 원문은 필요한 경우에만 `python3 -B ~/.rolex/recall.py 현재요청번호 --turn 과거요청번호`로 조회하세요. 현재 대화에서 전송을 마친 일반 문답에 한합니다.
+agy는 `usage.stats`에서 `agy_version=2`인 요청만 비교하세요. `input_tokens`는 신규 입력입니다. `cache_read_input_tokens`를 빼지 마세요. `model_calls`가 없으면 누적치 차이만 확인한 요청이므로 마지막 입력 크기를 추정하지 마세요. 완료된 요청의 `capacity_errors`는 CLI가 503을 겪고도 완료한 횟수입니다. 이 경우 도구를 다시 실행하지 마세요.
+
+같은 대화에서 새 실행 세션으로 넘어갔는지 확인하려면 `context_segments`의 요청 번호, 이전 입력 크기와 유휴 초를 보세요. 마지막 한 호출의 입력은 `context_samples.last_input`입니다. Claude 구독·API와 agy는 90분과 32,768토큰, Codex는 4시간과 65,536토큰을 모두 넘긴 독립 질문이 인계 후보입니다. 이전 문답 원문은 필요한 경우에만 `python3 -B ~/.rolex/recall.py 현재요청번호 --turn 과거요청번호`로 조회하세요. 현재 대화에서 전송을 마친 일반 문답에 한합니다.
 
 일반 메시지로 응답을 중단하면 교체할 답변을 시작하기 전에 같은 대화의 연속 메시지를 0.65초간 모읍니다. `/now`는 대기를 해제합니다. 중단된 Codex 요청은 `partial_usage`의 `fresh`, `cached`, `generated`로 별도 집계하세요. 기록이 남은 호출까지의 하한입니다. 완료 건 평균에 섞거나 미기록 건을 0으로 처리하지 마세요.
 

@@ -580,7 +580,7 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 				return e
 			}
 		}
-		if t.Bridge != "" && t.Backend != "codex" {
+		if t.Bridge != "" && t.Backend != "codex" && t.Backend != "agy" {
 			if e = saveSegment(tx, t, t.Session); e != nil {
 				return e
 			}

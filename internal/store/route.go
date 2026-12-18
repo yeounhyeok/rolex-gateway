@@ -54,7 +54,7 @@ func (t Turn) PoolKey() string {
 	key := t.Native + ":" + t.HistoryBackend() + ":" + t.Model
 	if t.Session != "" {
 		key += ":" + t.Session
-	} else if t.Backend == "codex" && t.floor > 0 {
+	} else if (t.Backend == "codex" || t.Backend == "agy") && t.floor > 0 {
 		key += ":segment:" + strconv.FormatInt(t.floor, 10)
 	}
 	if t.Revision != "" {
@@ -136,6 +136,9 @@ func (s *Store) PinAgy(t *Turn, identity string) error {
 func (s *Store) BindAgy(t Turn, conversation, promptHash string) error {
 	if t.Backend != "agy" || t.IdentityHash == "" || conversation == "" {
 		return NoAccount
+	}
+	if t.previous != "" && promptHash == "" {
+		return s.bindSegment(t, conversation)
 	}
 	r, e := s.db.Exec(`INSERT INTO agy_conversations(native,conversation,identity_hash,prompt_hash)
  SELECT b.native,?,?,? FROM bindings b JOIN inbox i USING(scope,job)

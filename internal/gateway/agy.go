@@ -12,6 +12,8 @@ func agyFailure(err error, code *string) string {
 	if errors.As(err, &f) {
 		*code = f.Code
 		switch f.Code {
+		case "capacity":
+			return "Antigravity 서버가 일시적으로 혼잡합니다(503)."
 		case "access_denied":
 			return "Antigravity가 접근을 거부했습니다. 반복 호출을 막기 위해 agy 사용을 중단했습니다. 확인 후 ~/.rolex/agy-suspended 파일을 지우면 다시 켤 수 있습니다."
 		case "invalid_model":

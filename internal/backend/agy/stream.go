@@ -55,7 +55,7 @@ func (cfg Config) env() []string {
 			env = append(env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+run+"/bus")
 		}
 	}
-	return env
+	return append(env, fmt.Sprintf("AGY_CLI_AUTO_COMPACT_OVERRIDE=%d%%", backend.CompactPercent))
 }
 
 // Identity names the local CLI login directory only. Credentials are never read,
@@ -128,12 +128,13 @@ type Stream struct {
 	PromptHash string
 	Bind       func(conversation, promptHash string) error
 
-	cmd  *exec.Cmd
-	in   io.WriteCloser
-	out  io.ReadCloser
-	scan *bufio.Scanner
-	id   string
-	once sync.Once
+	cmd      *exec.Cmd
+	in       io.WriteCloser
+	out      io.ReadCloser
+	scan     *bufio.Scanner
+	id       string
+	once     sync.Once
+	baseline *tokens
 }
 
 func hashOf(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
@@ -216,23 +217,8 @@ type event struct {
 		Response       string
 		Error          string
 		FinishedReason string `json:"finished_reason"`
-		Usage          struct {
-			Input     int64 `json:"input_tokens"`
-			Output    int64 `json:"output_tokens"`
-			CacheRead int64 `json:"cache_read_tokens"`
-		}
+		Usage          counters
 	}
-}
-
-// The CLI counts cached tokens inside input_tokens. Report them the way the
-// Claude path does so context and metering code stay provider independent.
-func usageJSON(in, out, cached int64) json.RawMessage {
-	fresh := in - cached
-	if fresh < 0 {
-		fresh = 0
-	}
-	b, _ := json.Marshal(map[string]int64{"input_tokens": fresh, "output_tokens": out, "cache_read_input_tokens": cached, "cache_creation_input_tokens": 0})
-	return b
 }
 
 func (s *Stream) fail(code string) error { return &backend.Failure{Code: code} }
@@ -241,11 +227,13 @@ func (s *Stream) fail(code string) error { return &backend.Failure{Code: code} }
 func (s *Stream) classify(msg string) error {
 	m := strings.ToLower(msg)
 	switch {
-	case strings.Contains(m, "permission_denied") || strings.Contains(m, "disabled in this account") || strings.Contains(m, "terms of service"):
+	case strings.Contains(m, "403 forbidden") || strings.Contains(m, "permission_denied") || strings.Contains(m, "disabled in this account") || strings.Contains(m, "terms of service"):
 		block(s.Config.Home)
 		return s.fail("access_denied")
 	case strings.Contains(m, "not logged in") || strings.Contains(m, "unauthenticated"):
 		return backend.ErrAccount
+	case strings.Contains(m, "503") || strings.Contains(m, "model_capacity_exhausted"):
+		return s.fail("capacity")
 	case strings.Contains(m, "model") && (strings.Contains(m, "not found") || strings.Contains(m, "invalid") || strings.Contains(m, "unknown")):
 		return s.fail("invalid_model")
 	}
@@ -258,6 +246,9 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 	var zero backend.Result
 	if err := ctx.Err(); err != nil {
 		return zero, err
+	}
+	if Blocked(s.Config.Home) {
+		return zero, backend.ErrAccount
 	}
 	if s.cmd == nil {
 		if err := s.start(); err != nil {
@@ -310,8 +301,11 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			if v.Step.StepType == "agent_response" && v.Step.TextDelta != "" && delta != nil {
 				delta(v.Step.TextDelta)
 			}
-			if v.Step.StepType == "tool" && !seen[v.Step.Index] && delta != nil {
+			if v.Step.StepType == "tool" && !seen[v.Step.Index] {
 				seen[v.Step.Index] = true
+				if delta == nil {
+					continue
+				}
 				name := "도구 실행"
 				if toolPattern.MatchString(v.Step.ToolName) {
 					name = v.Step.ToolName
@@ -320,11 +314,15 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			}
 		case "result":
 			r := v.Result
-			if r.Status != "SUCCESS" {
+			if r.Status != "SUCCESS" || r.FinishedReason != "" {
 				if ctx.Err() != nil {
 					return zero, ctx.Err()
 				}
-				return zero, s.classify(r.Error)
+				failure := s.classify(r.Error)
+				if f, ok := failure.(*backend.Failure); ok && f.Code == "capacity" && len(seen) == 0 && s.id != "" && s.id == r.ConversationID && s.refused(content) {
+					return zero, ErrCapacityRefused
+				}
+				return zero, failure
 			}
 			if s.id == "" || r.ConversationID != s.id || strings.TrimSpace(r.Response) == "" {
 				return zero, s.fail("invalid_result")
@@ -334,10 +332,10 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 					return zero, err
 				}
 			}
-			s.Conversation, s.PromptHash = s.id, hash
-			u := usageJSON(r.Usage.Input, r.Usage.Output, r.Usage.CacheRead)
 			backend.TextComplete(ctx, r.Response)
-			return backend.Result{Text: r.Response, Usage: u, LastUsage: u, Model: s.Model}, ctx.Err()
+			u, last := s.measure(ctx, content, r.Response, r.Usage)
+			s.Conversation, s.PromptHash = s.id, hash
+			return backend.Result{Text: r.Response, Usage: u, LastUsage: last, Model: s.Model}, ctx.Err()
 		}
 	}
 	if ctx.Err() != nil {

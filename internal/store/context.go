@@ -60,6 +60,9 @@ func (s *Store) ProviderRefused(t Turn, limit bool) error {
 			reason = "Anthropic API 사용 한도에 도달했습니다."
 		}
 	}
+	if t.Backend == "agy" {
+		reason = "Antigravity 서버가 일시적으로 혼잡합니다(503)."
+	}
 	tx, e := s.db.Begin()
 	if e != nil {
 		return e
