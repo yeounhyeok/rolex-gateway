@@ -38,9 +38,10 @@ CREATE TABLE IF NOT EXISTS research_queue(uid INTEGER PRIMARY KEY,payload TEXT);
 CREATE TABLE IF NOT EXISTS attachment(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),file_id TEXT NOT NULL,kind TEXT NOT NULL);
 -- Per-conversation choices are ordered against inbox sequence numbers. A job
 -- always uses the selection in effect at the time its first request arrived.
-CREATE TABLE IF NOT EXISTS route_changes(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),scope TEXT NOT NULL,backend TEXT NOT NULL CHECK(backend IN ('claude','codex','anthropic-api')),model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS route_changes(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),scope TEXT NOT NULL,backend TEXT NOT NULL CHECK(backend IN ('claude','codex','anthropic-api','agy')),model TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS scope_routes ON route_changes(scope,seq);
 CREATE TABLE IF NOT EXISTS codex_threads(native TEXT PRIMARY KEY REFERENCES bindings(native) ON DELETE CASCADE,thread TEXT NOT NULL UNIQUE,identity_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agy_conversations(native TEXT PRIMARY KEY REFERENCES bindings(native) ON DELETE CASCADE,conversation TEXT NOT NULL UNIQUE,identity_hash TEXT NOT NULL,prompt_hash TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS confirmed_turns(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),native TEXT NOT NULL REFERENCES bindings(native) ON DELETE CASCADE,backend TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS confirmed_backend ON confirmed_turns(native,backend,seq);
 -- One model call, not a sum over all tool calls. No prompt or message text.

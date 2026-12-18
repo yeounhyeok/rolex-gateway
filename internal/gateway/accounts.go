@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"rolex/internal/backend"
+	"rolex/internal/backend/agy"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/continuity"
@@ -61,6 +62,12 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 				}
 				return &codex.Stream{Config: self.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Prefix: func(key string) (string, string) { return db.CodexPrefix(t, key) }, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
+			if t.Backend == agy.Name {
+				if !self.routing || t.Slot != agy.Name || t.IdentityHash != self.agy.Identity {
+					return nil, telegram.Denied
+				}
+				return &agy.Stream{Config: self.agy, Model: m, Prompt: prompt, Conversation: t.Thread, PromptHash: t.PromptHash, Bind: func(conversation, hash string) error { return db.BindAgy(t, conversation, hash) }}, nil
+			}
 			if t.Backend == claude.APIName {
 				if !self.routing || t.Slot != claude.APIName {
 					return nil, telegram.Denied
@@ -115,6 +122,12 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 		}
 		if t.Backend == "codex" {
 			if !g.routing || !slices.Contains(g.codex.Models, t.Model) || g.db.PinCodex(t, g.codex.Identity) != nil {
+				return claude.ErrAccount
+			}
+			return nil
+		}
+		if t.Backend == agy.Name {
+			if !g.routing || !slices.Contains(g.agy.Models, t.Model) || agy.Blocked(g.agy.Home) || g.db.PinAgy(t, g.agy.Identity) != nil {
 				return claude.ErrAccount
 			}
 			return nil

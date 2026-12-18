@@ -48,7 +48,8 @@ type Turn struct {
 	ModelLabel             string
 	Failure                string
 	Compacted              bool
-	Backend, Model, Thread string
+	Backend, Model, Thread string // Thread is the Codex thread or Antigravity conversation
+	PromptHash             string // guide digest the Antigravity conversation already holds
 	LocalOnly              bool
 	Seq, Job, Source       int64
 	Scope                  telegram.Scope
@@ -388,7 +389,7 @@ func interruptChat(tx *sql.Tx, key string, seq int64) (bool, error) {
 	if err != nil || n == 0 {
 		return false, err
 	}
-	_, err = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0 AND opened=0 AND NOT EXISTS(SELECT 1 FROM codex_threads c WHERE c.native=bindings.native)`, key)
+	_, err = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0 AND opened=0 AND NOT EXISTS(SELECT 1 FROM codex_threads c WHERE c.native=bindings.native) AND NOT EXISTS(SELECT 1 FROM agy_conversations a WHERE a.native=bindings.native)`, key)
 	return true, err
 }
 

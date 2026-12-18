@@ -66,7 +66,7 @@ func (t Turn) PoolKey() string {
 	return key
 }
 func (t Turn) SourceKey(name string) string {
-	if t.Backend == "codex" || t.Backend == "anthropic-api" || t.Alternate {
+	if t.Backend == "codex" || t.Backend == "anthropic-api" || t.Backend == "agy" || t.Alternate {
 		return t.HistoryBackend() + ":" + name
 	}
 	return name
@@ -110,6 +110,47 @@ func (s *Store) BindCodex(t Turn, id string) error {
 	return nil
 }
 
+// PinAgy resumes the conversation the CLI created for this chat, never one
+// named by a message. A conversation made under another login is refused.
+func (s *Store) PinAgy(t *Turn, identity string) error {
+	if identity == "" || t.Backend != "agy" {
+		return NoAccount
+	}
+	var hash string
+	e := s.db.QueryRow("SELECT conversation,identity_hash,prompt_hash FROM agy_conversations WHERE native=?", t.Native).Scan(&t.Thread, &hash, &t.PromptHash)
+	if e != nil && e != sql.ErrNoRows {
+		return e
+	}
+	if e == nil && hash != identity {
+		return NoAccount
+	}
+	t.Resume = t.Thread != ""
+	t.Slot = "agy"
+	t.IdentityHash = identity
+	_, e = s.db.Exec("INSERT INTO turn_account(seq,slot) VALUES(?,?)", t.Seq, t.Slot)
+	return e
+}
+
+// BindAgy persists the ID the CLI returned, or the guide digest it now holds.
+// Only the running turn of the bound chat may write, and never over another ID.
+func (s *Store) BindAgy(t Turn, conversation, promptHash string) error {
+	if t.Backend != "agy" || t.IdentityHash == "" || conversation == "" {
+		return NoAccount
+	}
+	r, e := s.db.Exec(`INSERT INTO agy_conversations(native,conversation,identity_hash,prompt_hash)
+ SELECT b.native,?,?,? FROM bindings b JOIN inbox i USING(scope,job)
+ WHERE i.seq=? AND i.state='running' AND b.scope=? AND b.job=? AND b.native=?
+ ON CONFLICT(native) DO UPDATE SET prompt_hash=CASE WHEN excluded.prompt_hash<>'' THEN excluded.prompt_hash ELSE prompt_hash END
+ WHERE conversation=excluded.conversation AND identity_hash=excluded.identity_hash`, conversation, t.IdentityHash, promptHash, t.Seq, t.Scope.Key(), t.Job, t.Native)
+	if e != nil {
+		return e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return Stale
+	}
+	return nil
+}
+
 // Seed only the last delivered Claude chat on upgrades, never infer a thread
 // from timestamps or from an unrelated destination.
 func (s *Store) SeedHandoff() error {
@@ -143,7 +184,7 @@ func (s *Store) migrateProviders() error {
 	if err := s.db.QueryRow("SELECT sql FROM sqlite_master WHERE name='route_changes'").Scan(&ddl); err != nil {
 		return err
 	}
-	if strings.Contains(ddl, "'anthropic-api'") {
+	if strings.Contains(ddl, "'agy'") {
 		return nil
 	}
 	tx, err := s.db.Begin()

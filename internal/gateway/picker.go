@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"rolex/internal/backend/agy"
 	"rolex/internal/backend/claude"
 	"rolex/internal/telegram"
 	"strconv"
@@ -94,6 +95,13 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		} else {
 			out.Text += "\nCodex 로그인 확인이 필요합니다."
 		}
+		if len(g.agy.Models) > 0 {
+			next := "agy:0"
+			if cmd == "/backend" {
+				next = "b:agy"
+			}
+			row = append(row, button(mark("Antigravity", engine == agy.Name), next))
+		}
 		out.Keys = telegram.Keyboard{row}
 		if len(g.api.Models) > 0 {
 			next := "api:0"
@@ -120,8 +128,10 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		models = g.codex.Models
 	} else if family == "api" {
 		models = g.api.Models
+	} else if family == agy.Name {
+		models = g.agy.Models
 	}
-	if (cmd != "/model" && cmd != "/default") || !ok || err != nil || family != "claude" && family != "codex" && family != "api" || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
+	if (cmd != "/model" && cmd != "/default") || !ok || err != nil || family != "claude" && family != "codex" && family != "api" && family != agy.Name || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
 		return telegram.Menu{}, telegram.Denied
 	}
 	if cmd == "/default" {
@@ -154,6 +164,9 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 			token = "api:" + name
 			label = claudeLabel(name)
 			selected = name == model && engine == claude.APIName
+		}
+		if family == agy.Name {
+			token = "agy:" + name
 		}
 		out.Keys[j] = append(out.Keys[j], button(mark(label, selected), modelToken(token)))
 	}
@@ -216,7 +229,7 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 	case cmd == "/default" && action == "current" || cmd == "/model" && action == "d:current":
 		in.Command = "/default"
 		in.Text = "current"
-	case cmd == "/backend" && (action == "b:claude" || action == "b:codex" || action == "b:"+claude.APIName && len(g.api.Models) > 0):
+	case cmd == "/backend" && (action == "b:claude" || action == "b:codex" || action == "b:"+claude.APIName && len(g.api.Models) > 0 || action == "b:agy" && len(g.agy.Models) > 0):
 		in.Text = strings.TrimPrefix(action, "b:")
 	case (cmd == "/default" || cmd == "/model") && strings.HasPrefix(action, "m:") || cmd == "/model" && strings.HasPrefix(action, "d:m:"):
 		if strings.HasPrefix(action, "d:") {
@@ -233,6 +246,11 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 		for _, v := range g.api.Models {
 			if modelToken("api:"+v) == action {
 				in.Text = "api:" + v
+			}
+		}
+		for _, v := range g.agy.Models {
+			if modelToken("agy:"+v) == action {
+				in.Text = "agy:" + v
 			}
 		}
 		if in.Text == "" {

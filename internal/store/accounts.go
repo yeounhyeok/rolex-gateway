@@ -42,7 +42,7 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	// Other providers do not create a subscription transcript.
 	if opened && t.Backend == "claude" {
 		var otherOnly bool
-		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend IN ('codex','anthropic-api')) AND NOT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend IN ('claude','claude-alt'))", t.Native, t.Native).Scan(&otherOnly)
+		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend IN ('codex','anthropic-api','agy')) AND NOT EXISTS(SELECT 1 FROM confirmed_turns WHERE native=? AND backend IN ('claude','claude-alt'))", t.Native, t.Native).Scan(&otherOnly)
 		if e != nil {
 			return e
 		}

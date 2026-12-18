@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"rolex/internal/backend"
+	"rolex/internal/backend/agy"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/continuity"
@@ -38,6 +39,7 @@ type Engine struct {
 	PeerActive     func(context.Context, telegram.Scope) bool
 	routing        bool
 	codex          codex.Config
+	agy            agy.Config
 	api            claude.API
 	usageSummary   func() string
 	harness        *harness
@@ -402,6 +404,10 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			}
 		})
 	}
+	// Each Antigravity process owns one conversation, so chats never evict each other.
+	if t.Backend == agy.Name {
+		account = "agy:" + t.Native
+	}
 	result, err := g.pool.Turn(ctx, t.PoolKey(), account, func() (session.Stream, error) {
 		if !g.policy().Allows(t.Scope, priv) {
 			return nil, telegram.Denied
@@ -440,6 +446,8 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			t.Failure = "작업 시간 제한에 도달했습니다."
 			code = "timeout"
+		case t.Backend == agy.Name:
+			t.Failure = agyFailure(err, &code)
 		case errors.As(err, &failure):
 			code = failure.Code
 			t.Failure = "Claude 연결에서 정상적인 완료 응답을 받지 못했습니다."

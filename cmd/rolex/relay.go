@@ -265,7 +265,11 @@ func relay() error {
 	if e = g.EnableRouting(cfg); e != nil {
 		return e
 	}
-	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d anthropic_api_models=%d\n", g.Model(), len(cfg.Models), len(api.Models))
+	agyCfg := installedAgy(ctx, home, root)
+	if e = g.EnableAgy(agyCfg); e != nil {
+		return e
+	}
+	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d anthropic_api_models=%d agy_models=%d\n", g.Model(), len(cfg.Models), len(api.Models), len(agyCfg.Models))
 	g.Refresh = refreshProfile(root, owner, topics, profile, library)
 	go library.Warm()
 	g.Download = wire.Download

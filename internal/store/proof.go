@@ -7,7 +7,7 @@ import (
 )
 
 func clearSupplied(tx *sql.Tx, t Turn) error {
-	_, err := tx.Exec(`DELETE FROM supplied WHERE native=? AND CASE WHEN name LIKE 'codex:%' THEN 'codex' WHEN name LIKE 'anthropic-api:%' THEN 'anthropic-api' WHEN name LIKE 'claude-alt:%' THEN 'claude-alt' ELSE 'claude' END=?`, t.Native, defaultHistory(t))
+	_, err := tx.Exec(`DELETE FROM supplied WHERE native=? AND CASE WHEN name LIKE 'codex:%' THEN 'codex' WHEN name LIKE 'anthropic-api:%' THEN 'anthropic-api' WHEN name LIKE 'agy:%' THEN 'agy' WHEN name LIKE 'claude-alt:%' THEN 'claude-alt' ELSE 'claude' END=?`, t.Native, defaultHistory(t))
 	return err
 }
 

@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"regexp"
+	"rolex/internal/backend/agy"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/telegram"
@@ -20,6 +21,16 @@ func (g *Engine) EnableRouting(cfg codex.Config) error {
 	}
 	g.codex = cfg
 	g.routing = true
+	return nil
+}
+
+// EnableAgy exposes the Antigravity CLI as one more backend. An empty config
+// (CLI missing, not signed in, or suspended) leaves it hidden.
+func (g *Engine) EnableAgy(cfg agy.Config) error {
+	if !g.routing {
+		return telegram.Denied
+	}
+	g.agy = cfg
 	return nil
 }
 func (g *Engine) AttachAnthropic(api claude.API, usage func() string) {
@@ -107,6 +118,9 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 	if active == "codex" && !slices.Contains(g.codex.Models, m) {
 		label += " (사용 불가 · /backend claude 로 전환 가능)"
 	}
+	if active == agy.Name && !slices.Contains(g.agy.Models, m) {
+		label += " (사용 불가 · /backend claude 로 전환 가능)"
+	}
 	if active == claude.APIName {
 		label += " · 별도 과금"
 		if !slices.Contains(g.api.Models, m) {
@@ -134,6 +148,9 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		if len(g.api.Models) > 0 {
 			in.Reply += "\n/backend anthropic-api · /model api:모델명 (별도 과금)"
 		}
+		if len(g.agy.Models) > 0 {
+			in.Reply += "\n/backend agy · /model agy:모델명 (Antigravity)"
+		}
 		in.Reply += "\n실행기별 대화를 이어가며 기존 작업은 유지됩니다."
 		return nil
 	}
@@ -157,6 +174,21 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			return nil
 		}
 		in.Backend, in.Model = claude.APIName, selected
+	} else if arg == agy.Name || strings.HasPrefix(arg, "agy:") && (save || in.Command == "/model") {
+		_, selected, err := g.db.Route(in.Scope, agy.Name)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(arg, "agy:") {
+			selected = strings.TrimPrefix(arg, "agy:")
+		} else if selected == "" {
+			selected = g.agy.Default
+		}
+		if !slices.Contains(g.agy.Models, selected) {
+			in.Reply = "Antigravity 연결 또는 모델을 확인해 주세요. 기존 설정을 유지합니다."
+			return nil
+		}
+		in.Backend, in.Model = agy.Name, selected
 	} else if arg == "claude" || arg == "codex" {
 		_, in.Model, e = g.db.Route(in.Scope, arg)
 		if e != nil {

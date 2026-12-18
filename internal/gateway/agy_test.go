@@ -1,0 +1,185 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"rolex/internal/backend/agy"
+	"rolex/internal/backend/codex"
+	"rolex/internal/session"
+	"rolex/internal/store"
+	"rolex/internal/telegram"
+	"strings"
+	"testing"
+)
+
+func TestAgyRouteConversationAndHandoff(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	g := New(db, policy, func(store.Turn) (session.Stream, error) { return stub{}, nil })
+	defer g.Close()
+	g.yolo = true
+	g.harness = &harness{}
+	g.model = "sonnet"
+	must(t, g.EnableRouting(codex.Config{Default: "gpt-test", Models: []string{"gpt-test"}}))
+	must(t, g.EnableAgy(agy.Config{Default: "gemini-a", Identity: "fake", Models: []string{"gemini-a", "gemini-b", "claude-opus-5-5-low"}}))
+	msg := func(id int64, x string) { input(t, g, update(id, x)) }
+	take := func(seq int64, b string) store.Turn {
+		v, e := db.Claim(policy())
+		must(t, e)
+		if v.Seq != seq || v.Backend != b {
+			t.Fatal("wrong selection", seq, v.Seq, v.Backend)
+		}
+		if v.Backend == "" {
+			v.Backend = "claude"
+		}
+		return v
+	}
+	msg(1, "alpha")
+	msg(2, "/backend agy")
+	msg(3, "beta")
+	msg(4, "/model agy:gemini-b")
+	msg(5, "gamma")
+	msg(6, "/model agy:nope")
+	// A bare Claude-looking id must stay a Claude model, never an agy one.
+	msg(7, "/model claude-opus-5-5-low")
+	a := take(1, "")
+	must(t, db.Finish(a, "alpha-ok", nil, true))
+	replies := map[int64]string{}
+	for id := int64(1); id <= 5; id++ {
+		d, e := db.TakeDelivery()
+		must(t, e)
+		replies[d.Seq] = d.Body
+		must(t, db.CompleteDelivery(d, id, false))
+	}
+	if !strings.Contains(replies[2], "agy · gemini-a") || !strings.Contains(replies[4], "agy · gemini-b") {
+		t.Fatal(replies)
+	}
+	if !strings.Contains(replies[6], "Antigravity 연결 또는 모델을 확인") {
+		t.Fatal(replies[6])
+	}
+	b := take(3, "agy")
+	if b.Model != "gemini-a" {
+		t.Fatal(b.Model)
+	}
+	body, e := db.Handoff(b)
+	must(t, e)
+	if !strings.Contains(body, "alpha-ok") {
+		t.Fatal("no handoff into agy", body)
+	}
+	if db.PinAgy(&b, "") != store.NoAccount {
+		t.Fatal("pinned without identity")
+	}
+	must(t, db.PinAgy(&b, "fake"))
+	if b.Resume || b.Thread != "" || b.Slot != "agy" {
+		t.Fatal("new chat must start a new conversation", b.Resume, b.Thread)
+	}
+	conv := "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	must(t, db.BindAgy(b, conv, ""))
+	if !errors.Is(db.BindAgy(b, "11111111-1111-4111-8111-111111111111", ""), store.Stale) {
+		t.Fatal("conversation was replaced")
+	}
+	must(t, db.BindAgy(b, conv, "digest-1"))
+	must(t, db.Finish(b, "beta-ok", nil, true))
+	c := take(5, "agy")
+	if c.Model != "gemini-b" {
+		t.Fatal(c.Model)
+	}
+	must(t, db.PinAgy(&c, "fake"))
+	if !c.Resume || c.Thread != conv || c.PromptHash != "digest-1" {
+		t.Fatal("lost conversation", c.Resume, c.Thread, c.PromptHash)
+	}
+	other := c
+	other.Thread = ""
+	if db.PinAgy(&other, "someone-else") != store.NoAccount {
+		t.Fatal("conversation reused under another login")
+	}
+	body, e = db.Handoff(c)
+	must(t, e)
+	if body != "" {
+		t.Fatal("duplicated handoff", body)
+	}
+	must(t, db.Finish(c, "gamma-ok", nil, true))
+	msg(8, "/new")
+	reset := take(8, "")
+	if reset.Native != "" {
+		t.Fatal("reset")
+	}
+	msg(9, "/backend agy")
+	msg(10, "fresh")
+	next := take(10, "agy")
+	must(t, db.PinAgy(&next, "fake"))
+	if next.Resume || next.Thread != "" || next.Native == b.Native {
+		t.Fatal("conversation survived /new")
+	}
+}
+
+func TestAgyPickerAndStatus(t *testing.T) {
+	ctx := context.Background()
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	g.yolo = true
+	g.model = "sonnet"
+	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
+	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{}))
+	var n int64
+	send := func(q string) store.Delivery {
+		n++
+		input(t, g, update(n, q))
+		return deliver(t, g, 200+n)
+	}
+	if v := send("/backend"); strings.Contains(v.Body, "agy") {
+		t.Fatal("agy offered without a verified CLI", v.Body)
+	}
+	must(t, g.EnableAgy(agy.Config{Default: "gemini-a", Identity: "fake", Models: []string{"gemini-a", "claude-opus-5-5-low"}}))
+	menu := func(cmd string) telegram.Menu {
+		d := send(cmd)
+		home, e := g.Picker(d.Scope, d.Command, d.Seq, "home")
+		must(t, e)
+		var button telegram.Button
+		for _, row := range home.Keys {
+			for _, b := range row {
+				if strings.Contains(b.Text, "Antigravity") {
+					button = b
+				}
+			}
+		}
+		if button.Data == "" {
+			t.Fatal("no Antigravity button", home)
+		}
+		m := *update(n, "").Message
+		m.ID = 200 + n
+		m.From = telegram.User{ID: 11, Bot: true}
+		click := func(b telegram.Button) telegram.Menu {
+			n++
+			_, out, e := g.Click(ctx, n, &telegram.Callback{ID: "agy", Message: &m, From: telegram.User{ID: 42}, Data: b.Data})
+			must(t, e)
+			return out
+		}
+		out := click(button)
+		if cmd == "/model" {
+			if !strings.Contains(out.Keys[0][1].Text, "claude-opus-5-5-low") {
+				t.Fatal(out)
+			}
+			out = click(out.Keys[0][1])
+		}
+		return out
+	}
+	if v := menu("/backend"); !strings.Contains(v.Text, "agy · gemini-a") {
+		t.Fatal(v)
+	}
+	if v := menu("/model"); !strings.Contains(v.Text, "agy · claude-opus-5-5-low") {
+		t.Fatal(v)
+	}
+	if v := send("/status"); !strings.Contains(v.Body, "agy · ") {
+		t.Fatal(v)
+	}
+	if label := answerModelLabel(agy.Name, "gemini-a", ""); label != "Antigravity · gemini-a" {
+		t.Fatal(label)
+	}
+	g.agy = agy.Config{}
+	if v := send("/backend agy"); !strings.Contains(v.Body, "유지") {
+		t.Fatal(v)
+	}
+}

@@ -8,6 +8,7 @@ import (
 
 var modelName = regexp.MustCompile(`^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.\-]{2,40})$`)
 var claudeVersion = regexp.MustCompile(`^claude-(sonnet|opus|haiku|fable)-([0-9]{1,2})(?:-([0-9]{1,2}))?(-[0-9]{8})?$`)
+var agyModel = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{2,80}$`)
 var gptModel = regexp.MustCompile(`^gpt-[A-Za-z0-9.-]{1,60}$`)
 
 func claudeLabel(id string) string {
@@ -31,6 +32,8 @@ func answerModelLabel(engine, actual, selected string) string {
 			return "Anthropic API · " + claudeLabel(id)
 		case engine == "claude" && ValidModel(id):
 			return "Claude " + strings.TrimPrefix(claudeLabel(id), "claude-")
+		case engine == "agy" && agyModel.MatchString(id):
+			return "Antigravity · " + id
 		case engine == "codex" && gptModel.MatchString(id):
 			return "Codex · GPT-" + strings.TrimPrefix(id, "gpt-")
 		}
