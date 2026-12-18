@@ -139,3 +139,25 @@ func TestTypingDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartNoticeOwnerDMOnly(t *testing.T) {
+	var calls atomic.Int32
+	c := local(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || r.URL.Path != "/bot"+fakeToken+"/sendMessage" || len(body) != 2 || body["text"] != store.RestartMessage || body["chat_id"] != float64(42) {
+			t.Error("unexpected restart message", body)
+		}
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":73,"from":{"id":11,"is_bot":true},"chat":{"id":42,"type":"private"},"text":%q}}`, store.RestartMessage)
+	})
+	ctx := bounded(t)
+	owner := telegram.Scope{Kind: "dm", Chat: 42, Sender: 42, Access: "owner-dm"}
+	for _, bad := range []telegram.Scope{{Kind: "dm", Chat: 42, Sender: 17, Access: "owner-dm"}, {Kind: "topic", Chat: -10, Thread: 7, Sender: 42, Access: "owner-dm"}, {Kind: "dm", Chat: 42, Sender: 42}} {
+		if c.RestartNotice(ctx, bad) != telegram.Denied {
+			t.Fatal("invalid destination accepted")
+		}
+	}
+	if err := c.RestartNotice(ctx, owner); err != nil || calls.Load() != 1 {
+		t.Fatal(err, calls.Load())
+	}
+}

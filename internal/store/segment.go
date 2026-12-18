@@ -204,18 +204,21 @@ func (s *Store) bindSegment(t Turn, id string) error {
 }
 
 func recordWindow(tx *sql.Tx, t Turn, stats []byte) error {
-	if t.Job != 0 || t.Backend == "" {
-		return nil
-	}
-	var n int64
+	var last NativeUsage
 	if t.Backend == "codex" {
-		if v, ok := codexCounter(stats, "last"); ok {
-			n = v.Input + v.Read
-		}
-	} else if v, err := parseUsage(string(t.LastUsage)); err == nil {
-		n = v.Input + v.Read + v.Write
+		last, _ = codexCounter(stats, "last")
+	} else {
+		last, _ = parseUsage(string(t.LastUsage))
 	}
-	if n == 0 && !t.Compacted {
+	n := last.Input + last.Read + last.Write
+	// Use one call including the final generation. A job has its own footer,
+	// but must never influence the parent chat's cold-session decision.
+	if t.ModelLabel != "" {
+		if _, err := tx.Exec("INSERT INTO answer_details(seq,effort,used,capacity) VALUES(?,?,?,?)", t.Seq, t.Effort, n+last.Output, t.ContextWindow); err != nil {
+			return err
+		}
+	}
+	if t.Job != 0 || t.Backend == "" || n == 0 && !t.Compacted {
 		return nil
 	}
 	_, err := tx.Exec("INSERT INTO context_samples(seq,last_input,compacted) VALUES(?,?,?)", t.Seq, n, t.Compacted)

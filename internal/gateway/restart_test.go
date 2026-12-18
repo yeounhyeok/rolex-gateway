@@ -13,7 +13,7 @@ import (
 	"rolex/internal/telegram"
 )
 
-func TestRestartPreservesSessionAndEditsOnlyAfterPoll(t *testing.T) {
+func TestRestartPreservesSessionAndNotifiesOnlyAfterPoll(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
 	db := fresh(t, path)
 	var opened []store.Turn
@@ -32,7 +32,7 @@ func TestRestartPreservesSessionAndEditsOnlyAfterPoll(t *testing.T) {
 	// Multiple distinct requests before shutdown should share one process restart.
 	input(t, g, update(3, "/restart"))
 	ack := deliver(t, g, 502)
-	if ack.Command != "/restart" || ack.EditID != 0 || !strings.Contains(ack.Body, "접수") {
+	if ack.Command != "/restart" || ack.RestartAckID != 0 || !strings.Contains(ack.Body, "접수") {
 		t.Fatal(ack)
 	}
 	deliver(t, g, 503)
@@ -51,7 +51,11 @@ func TestRestartPreservesSessionAndEditsOnlyAfterPoll(t *testing.T) {
 	if ok, err := g.TryRestart(ctx, cancel); ok || err != blocked || ctx.Err() != nil {
 		t.Fatal("child guard bypassed", err)
 	}
-	must(t, db.ConfirmRestart())
+	requested, err := db.ConfirmRestart()
+	must(t, err)
+	if requested {
+		t.Fatal("same-process request treated as a completed restart")
+	}
 	if _, err := db.TakeDelivery(); err != sql.ErrNoRows {
 		t.Fatal("premature confirmation", err)
 	}
@@ -72,14 +76,28 @@ func TestRestartPreservesSessionAndEditsOnlyAfterPoll(t *testing.T) {
 	if _, err := db.TakeDelivery(); err != sql.ErrNoRows {
 		t.Fatal("confirmation before getUpdates", err)
 	}
-	must(t, db.ConfirmRestart())
+	requested, err = db.ConfirmRestart()
+	must(t, err)
+	if !requested {
+		t.Fatal("would also send an owner DM")
+	}
 	for _, id := range []int64{502, 503} {
-		d := deliver(t, g, id)
-		if d.EditID != id || d.Scope != ack.Scope || !strings.Contains(d.Body, "재시작 완료") {
+		d := deliver(t, g, id+100)
+		if d.RestartAckID != id || d.Scope != ack.Scope || !strings.Contains(d.Body, "재시작 완료") {
 			t.Fatal(d)
 		}
+		for _, mid := range []int64{id, id + 100} {
+			ok, e := db.KnownReply(telegram.Input{Scope: d.Scope, ReplyID: mid})
+			if e != nil || !ok {
+				t.Fatal("restart notification lost", mid, e)
+			}
+		}
 	}
-	must(t, db.ConfirmRestart())
+	requested, err = db.ConfirmRestart()
+	must(t, err)
+	if requested {
+		t.Fatal("sent notification released twice")
+	}
 	if !input(t, g, u).Duplicate {
 		t.Fatal("replayed restart")
 	}

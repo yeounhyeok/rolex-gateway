@@ -46,6 +46,7 @@ type Turn struct {
 	Alternate              bool
 	Plan                   Plan
 	ModelLabel             string
+	ContextWindow          int64
 	Failure                string
 	Compacted              bool
 	Backend, Model, Thread string // Thread is the Codex thread or Antigravity conversation
@@ -259,7 +260,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 			return a, telegram.Denied
 		}
 		state = "done"
-		reply = "🔄 ROLEX 재시작을 접수했습니다. 진행 중인 작업과 대기 중인 답변을 마치면 재시작합니다. 대화와 독립 백그라운드 작업은 유지됩니다."
+		reply = "🔄 ROLEX 시스템 · 재시작 접수\n진행 중인 작업과 답변 전송을 마치고 재시작합니다. 수신이 복구되면 이 대화에 알려 드립니다."
 	case "/jobs", "/status":
 		reply, e = jobStatus(tx, key, in.Text)
 		if e == nil && in.Command == "/status" && in.Reply != "" {

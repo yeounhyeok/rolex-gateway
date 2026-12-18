@@ -192,6 +192,7 @@ type Stream struct {
 	Prefix                        func(key string) (thread, turn string)
 	prefixKey                     string
 	forked                        bool
+	windows                       map[string]int64
 	c                             *client
 	path                          string
 }
@@ -229,7 +230,8 @@ func (s *Stream) open(ctx context.Context) error {
 	}
 	// Keep the native turn-end percentage even if a new CLI has no cached
 	// metadata yet. Never impose a guessed absolute limit on an unknown model.
-	if limit := compactLimit(c.windows(s.Config)[s.Model]); limit > 0 {
+	s.windows = c.windows(s.Config)
+	if limit := compactLimit(s.windows[s.Model]); limit > 0 {
 		cfg["model_auto_compact_token_limit"] = limit
 	} else {
 		fmt.Fprintln(os.Stderr, "codex: context size unavailable, using native in-turn limit for", s.Model)
@@ -404,6 +406,12 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 				return zero, backend.ErrProtocol
 			}
 			result := backend.Result{Text: answer, Model: model, Usage: s.metered(ctx, start.Turn.ID, stats), Compacted: compacted}
+			var meter struct{ ModelContextWindow int64 }
+			if json.Unmarshal(result.Usage, &meter) == nil && meter.ModelContextWindow > 0 {
+				result.ContextWindow = meter.ModelContextWindow
+			} else {
+				result.ContextWindow = s.windows[model]
+			}
 			if compacted {
 				result.Retained = s.retained(start.Turn.ID)
 			}

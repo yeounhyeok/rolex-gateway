@@ -96,12 +96,31 @@ func (s *Store) BotTurnAllowed(scope telegram.Scope, peers map[int64]bool) (bool
 	return count < 3, rows.Err()
 }
 
-// ConfirmRestart is called after the first successful poll. Open marks only
-// acknowledgements from the previous process as ready, never this poll's.
-func (s *Store) ConfirmRestart() error {
-	_, err := s.db.Exec(`UPDATE outbox SET state='pending',body='✅ ROLEX 재시작 완료 · 텔레그램 수신 정상 · 대화 유지'
-        WHERE state='restart_ready' AND sent_id>0 AND seq IN (SELECT seq FROM inbox WHERE cmd='/restart')`)
-	return err
+const RestartMessage = "🟢 ROLEX 시스템 · 재시작 완료\n텔레그램 수신 정상 · 대화 유지"
+
+// Only acknowledgements from a previous process are ready. Keep both the
+// receipt and the new completion message replyable. Return true when a
+// requested restart already has a destination, to suppress a second DM.
+func (s *Store) ConfirmRestart() (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	const ready = "state='restart_ready' AND sent_id>0 AND seq IN (SELECT seq FROM inbox WHERE cmd='/restart')"
+	if _, err = tx.Exec("INSERT INTO progress(seq,state,sent_id) SELECT seq,'sent',sent_id FROM outbox WHERE " + ready); err != nil {
+		return false, err
+	}
+	if _, err = tx.Exec("UPDATE outbox SET state='pending',body=? WHERE "+ready, RestartMessage); err != nil {
+		return false, err
+	}
+	var requested bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM outbox JOIN inbox USING(seq)
+	 WHERE cmd='/restart' AND outbox.sent_id>0 AND outbox.state='pending')`).Scan(&requested)
+	if err != nil {
+		return false, err
+	}
+	return requested, tx.Commit()
 }
 
 // Independent background units survive a gateway restart. Their completion

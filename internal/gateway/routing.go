@@ -41,6 +41,19 @@ func (g *Engine) AttachAnthropic(api claude.API, usage func() string) {
 var modernClaude = regexp.MustCompile(`^(?:sonnet|haiku|opus|fable|claude-(?:fable-5|(?:opus|sonnet|haiku)-5|opus-4-[78])(?:-.*)?)$`)
 
 func (g *Engine) levels(engine, m string) []string {
+	if engine == agy.Name {
+		base, level := agy.SplitEffort(m)
+		if level == "" {
+			return nil
+		}
+		var levels []string
+		for _, candidate := range []string{"none", "low", "medium", "high", "xhigh", "max"} {
+			if slices.Contains(g.agy.Models, base+"-"+candidate) {
+				levels = append(levels, candidate)
+			}
+		}
+		return levels
+	}
 	if engine == "codex" {
 		return g.codex.Efforts[m]
 	}
@@ -62,6 +75,10 @@ func levelName(level string) string {
 	return level
 }
 func (g *Engine) effectiveEffort(engine, model, selected string) string {
+	if engine == agy.Name {
+		_, level := agy.SplitEffort(model)
+		return level
+	}
 	levels := g.levels(engine, model)
 	if selected != "" && slices.Contains(levels, selected) {
 		return selected
@@ -100,6 +117,16 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		}
 		if arg == "auto" {
 			arg = g.effectiveEffort(active, m, "")
+			if active == agy.Name && slices.Contains(levels, "high") {
+				arg = "high"
+			}
+		}
+		if active == agy.Name && arg != "" {
+			base, _ := agy.SplitEffort(m)
+			m = base + "-" + arg
+			if !slices.Contains(g.agy.Models, m) {
+				return telegram.Denied
+			}
 		}
 		in.Backend, in.Model, in.Effort = active, m, arg
 		in.Reply = active + " · " + m + " · 추론 " + levelName(arg) + " 설정을 다음 요청부터 적용합니다."

@@ -311,8 +311,9 @@ func relay() error {
 						d.Body, d.ModelLabel, d.Export = safe, "", ""
 					}
 				}
-				if d.Command == "/restart" && d.EditID > 0 {
-					return d.EditID, wire.Edit(ctx, d.Scope, d.EditID, d.Body)
+				if d.Command == "/restart" && d.RestartAckID > 0 {
+					d.Source = d.RestartAckID
+					return wire.Send(ctx, d)
 				}
 				sendExports(ctx, root, &d, wire, g.AudienceOK)
 				if d.Picker && g.AudienceOK(ctx, d.Scope) {
@@ -330,8 +331,9 @@ func relay() error {
 					}
 					return id, nil
 				}
-				d.Body = finalText(d.Body, d.ModelLabel)
-				id, err := wire.Send(ctx, d)
+				out := d
+				out.Body = finalText(d.Body, answerFooter(d))
+				id, err := wire.Send(ctx, out)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, "relay send error:", redactErr(err))
 				}

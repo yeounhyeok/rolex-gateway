@@ -275,3 +275,24 @@ func TestAgyRefusalKeepsConfirmedConversationAndMeter(t *testing.T) {
 		t.Fatal("lost previous binding on capacity refusal")
 	}
 }
+
+func TestAnswerDetailsAreLastCallOnly(t *testing.T) {
+	for _, provider := range []string{"claude", "anthropic-api", "agy", "codex"} {
+		db, scope, p := chatDB(t)
+		v := chatTurn(t, db, scope, p, 1, "question")
+		v.ModelLabel, v.Backend, v.Effort, v.ContextWindow = "model", provider, "high", 258400
+		v.LastUsage = []byte(`{"input_tokens":300,"cache_read_input_tokens":8000,"cache_creation_input_tokens":700,"output_tokens":100}`)
+		stats := []byte(`{"last":{"inputTokens":9000,"cachedInputTokens":8000,"outputTokens":100},"turn":{"inputTokens":60000,"cachedInputTokens":41000,"outputTokens":1500},"input_tokens":80000,"output_tokens":600}`)
+		ensure(t, db.Finish(v, "answer", stats, true))
+		d, err := db.TakeDelivery()
+		ensure(t, err)
+		if d.ModelLabel != "model" || d.ContextWindow != 258400 || d.Effort != "high" || d.ContextUsed != 9100 || d.Body != "answer" {
+			t.Fatalf("wrong footer for %s: %+v", provider, d)
+		}
+		var n int
+		ensure(t, db.db.QueryRow("SELECT last_input FROM context_samples WHERE seq=1").Scan(&n))
+		if n != 9000 {
+			t.Fatal("cold window changed", n)
+		}
+	}
+}

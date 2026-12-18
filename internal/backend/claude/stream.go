@@ -175,6 +175,7 @@ func (c *Client) Close() {
 
 type event struct {
 	Result
+	ModelUsage            json.RawMessage `json:"modelUsage"`
 	Type, Subtype, Status string
 	PermissionMode        string            `json:"permissionMode"`
 	ID                    string            `json:"session_id"`
@@ -377,6 +378,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 			v.Result.Compacted = compacted
 			v.Result.LastUsage = lastUsage
 			v.Result.Model = answerModel
+			v.Result.ContextWindow = modelWindow(v.ModelUsage, answerModel)
 			return v.Result, ctx.Err()
 		}
 	}
@@ -414,4 +416,25 @@ func selectTools(available []string, local bool) []string {
 		}
 	}
 	return tools
+}
+
+// An auxiliary model can appear alongside the final assistant model. Do not
+// borrow its window. Long-context variants may include the [1m] suffix.
+func modelWindow(raw json.RawMessage, model string) int64 {
+	var models map[string]struct{ ContextWindow int64 }
+	if json.Unmarshal(raw, &models) != nil {
+		return 0
+	}
+	if m, ok := models[model]; ok {
+		return m.ContextWindow
+	}
+	if model != "" {
+		return models[strings.TrimSuffix(model, "[1m]")+"[1m]"].ContextWindow
+	}
+	if len(models) == 1 {
+		for _, m := range models {
+			return m.ContextWindow
+		}
+	}
+	return 0
 }

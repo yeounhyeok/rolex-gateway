@@ -236,6 +236,7 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 func runPolling(ctx context.Context, wire *tgwire.Client, root string, i intake) {
 	delay := time.Second
 	first := true
+	_, previous := os.Stat(root + "/poll.ok")
 	for ctx.Err() == nil {
 		e := wire.PollDirect(ctx, func(u tgwire.Incoming, raw json.RawMessage) error { return i.direct(ctx, wire, u, raw) })
 		if ctx.Err() != nil {
@@ -251,17 +252,33 @@ func runPolling(ctx context.Context, wire *tgwire.Client, root string, i intake)
 			delay = min(delay*2, 30*time.Second)
 			continue
 		}
+		notifyOwner := false
 		if first {
-			if err := i.db.ConfirmRestart(); err != nil {
+			requested, err := i.db.ConfirmRestart()
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "could not release restart confirmation")
 				continue
 			}
+			notifyOwner = !requested && previous == nil
 			fmt.Fprintln(os.Stderr, "ROLEX direct getUpdates confirmed")
 			first = false
 		}
 		delay = time.Second
 		if err := os.WriteFile(root+"/poll.ok", []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
 			fmt.Fprintln(os.Stderr, "health file write failed")
+		}
+		if notifyOwner {
+			p, owner, _, err := i.c.scopes()
+			if err == nil && p.Allows(owner, true) {
+				notify, cancel := context.WithTimeout(ctx, 8*time.Second)
+				err = wire.RestartNotice(notify, owner)
+				cancel()
+				if err == nil {
+					fmt.Fprintln(os.Stderr, "ROLEX restart notification confirmed")
+				} else {
+					fmt.Fprintln(os.Stderr, "ROLEX restart notification unconfirmed")
+				}
+			}
 		}
 	}
 }

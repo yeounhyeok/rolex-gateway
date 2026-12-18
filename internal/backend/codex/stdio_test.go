@@ -64,6 +64,7 @@ for line in sys.stdin:
   if p["input"][-1]["text"]=="hang":continue
   if p["input"][-1]["text"]=="reroute":
    event("model/rerouted",toModel="gpt-other")
+   event("thread/tokenUsage/updated",tokenUsage=dict(modelContextWindow=333333))
   emit(method="model/rerouted",params=dict(threadId=tid,turnId="old",toModel="gpt-wrong"))
   if p["input"][-1]["text"] in ("ok","reroute"):
    event("item/completed",item=dict(type="agentMessage",phase="final_answer",text="answer"))
@@ -92,6 +93,9 @@ for line in sys.stdin:
 		var progress, completed []string
 		observed := backend.WithTextComplete(ctx, func(text string) { completed = append(completed, text) })
 		r, err := s.Send(observed, in, func(s string) { progress = append(progress, s) })
+		if in == "reroute" && r.ContextWindow != 333333 || in != "reroute" && r.ContextWindow != 258400 {
+			t.Fatalf("wrong effective window on %s: %d, %v", in, r.ContextWindow, err)
+		}
 		if !r.Compacted || strings.Join(progress, "") != backend.CompactStart+backend.CompactEnd+"not finalanswer" || strings.Join(completed, "|") != "not final|answer" {
 			t.Fatal("invalid compaction progress", progress, err)
 		}

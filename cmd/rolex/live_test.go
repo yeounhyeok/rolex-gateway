@@ -2,6 +2,7 @@ package main
 
 import (
 	"rolex/internal/gateway"
+	"rolex/internal/store"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,30 @@ func TestModelFooter(t *testing.T) {
 	}
 	if finalText("ok\n", "") != "ok\n" || finalText("ok\n", model) != "ok"+suffix {
 		t.Fatal("unexpected formatting")
+	}
+}
+
+func TestAnswerFooter(t *testing.T) {
+	for _, tc := range []struct {
+		d    store.Delivery
+		want string
+	}{
+		{store.Delivery{ModelLabel: "Codex · GPT-6.3-astra", Effort: "xhigh", ContextUsed: 129200, ContextWindow: 258400}, "Codex · GPT-6.3-astra · xhigh · 컨텍스트 50% (129.2k/258.4k)"},
+		{store.Delivery{ModelLabel: "Antigravity · gemini-4-hydrogen-high", Effort: "high", ContextUsed: 786432, ContextWindow: 1048576}, "Antigravity · gemini-4-hydrogen · high · 컨텍스트 75% (786.4k/1.05M)"},
+		{store.Delivery{ModelLabel: "Claude Sonnet 5.5", Effort: "max", ContextUsed: 5679, ContextWindow: 1000000}, "Claude Sonnet 5.5 · max · 컨텍스트 0.6% (5.7k/1M)"},
+		{store.Delivery{ModelLabel: "Anthropic API · Opus 5.5", Effort: "medium", ContextUsed: 24, ContextWindow: 1000000}, "Anthropic API · Opus 5.5 · medium · 컨텍스트 <0.1% (24/1M)"},
+		{store.Delivery{ModelLabel: "Claude Sonnet", Effort: "low", ContextUsed: 894}, "Claude Sonnet · low · 컨텍스트 894"},
+		{store.Delivery{ModelLabel: "Claude Sonnet", ContextWindow: 1000000}, "Claude Sonnet · 자동 · 컨텍스트 —"},
+		{store.Delivery{Effort: "high", ContextWindow: 1000000}, ""},
+	} {
+		got := answerFooter(tc.d)
+		if got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+		text := finalText(strings.Repeat("😀", 3500), got)
+		if units(text) > 4050 || !strings.HasSuffix(text, tc.want) || !utf8.ValidString(text) {
+			t.Fatal("lost footer on long message")
+		}
 	}
 }
 

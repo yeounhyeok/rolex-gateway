@@ -224,3 +224,29 @@ func TestAgyWebModeChangesKeepOneProcess(t *testing.T) {
 		t.Fatalf("opened %d processes", opens)
 	}
 }
+
+func TestAgyReasoningMatchesAvailableVariant(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	g.yolo = true
+	g.model = "sonnet"
+	g.harness = &harness{}
+	must(t, g.EnableRouting(codex.Config{}))
+	must(t, g.EnableAgy(agy.Config{Default: "gemini-test-low", Models: []string{"gemini-test-low", "gemini-test-xhigh", "gemini-test-high", "gemini-other-medium"}}))
+	input(t, g, update(1, "/backend agy"))
+	d := deliver(t, g, 101)
+	if strings.Join(g.levels("agy", "gemini-test-low"), ",") != "low,high,xhigh" || g.effectiveEffort("agy", "gemini-test-low", "high") != "low" {
+		t.Fatal("incorrect variants")
+	}
+	input(t, g, update(2, "/reasoning xhigh"))
+	deliver(t, g, 102)
+	if b, m, e, err := g.selection(d.Scope, false); err != nil || b != "agy" || m != "gemini-test-xhigh" || e != "xhigh" {
+		t.Fatal(b, m, e, err)
+	}
+	input(t, g, update(3, "/reasoning max"))
+	deliver(t, g, 103)
+	if _, m, e, err := g.selection(d.Scope, false); err != nil || m != "gemini-test-xhigh" || e != "xhigh" {
+		t.Fatal(m, e, err)
+	}
+}

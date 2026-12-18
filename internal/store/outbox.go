@@ -9,13 +9,15 @@ import (
 
 // Delivery can only originate from an accepted update, never a historical route.
 type Delivery struct {
-	Export             string
-	ModelLabel         string
-	Picker             bool
-	Seq, Source, Job   int64
-	ProgressID, EditID int64
-	Scope              telegram.Scope
-	Command, Body      string
+	Export                     string
+	ModelLabel                 string
+	Effort                     string
+	ContextUsed, ContextWindow int64
+	Picker                     bool
+	Seq, Source, Job           int64
+	ProgressID, RestartAckID   int64
+	Scope                      telegram.Scope
+	Command, Body              string
 }
 
 // TakeDelivery persists the attempt before handing it to a transport. On a crash
@@ -29,8 +31,9 @@ func (s *Store) TakeDelivery() (Delivery, error) {
 	}
 	defer tx.Rollback()
 	e = tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,i.cmd,o.body,(i.cmd IN ('/model','/backend','/default','/reasoning') AND i.body=''),coalesce(m.label,''),coalesce(f.folder,''),coalesce(o.sent_id,0)
-		FROM outbox o JOIN inbox i USING(seq) LEFT JOIN answer_models m USING(seq) LEFT JOIN outgoing f USING(seq)
-		WHERE o.state='pending' ORDER BY o.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &d.Command, &d.Body, &d.Picker, &d.ModelLabel, &d.Export, &d.EditID)
+		,coalesce(a.effort,''),coalesce(a.used,0),coalesce(a.capacity,0)
+		FROM outbox o JOIN inbox i USING(seq) LEFT JOIN answer_models m USING(seq) LEFT JOIN outgoing f USING(seq) LEFT JOIN answer_details a USING(seq)
+		WHERE o.state='pending' ORDER BY o.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &d.Command, &d.Body, &d.Picker, &d.ModelLabel, &d.Export, &d.RestartAckID, &d.Effort, &d.ContextUsed, &d.ContextWindow)
 	if e == sql.ErrNoRows {
 		return takeProgress(tx)
 	}
@@ -53,8 +56,8 @@ func (s *Store) CompleteDelivery(d Delivery, id int64, blocked bool) error {
 	} else if id > 0 {
 		state = "sent"
 		// Only a confirmed initial acknowledgement can request a restart.
-		// After the next startup we edit that same Telegram message once.
-		if d.Command == "/restart" && d.EditID == 0 {
+		// After the next startup send a new notification, never another restart.
+		if d.Command == "/restart" && d.RestartAckID == 0 {
 			state = "restart_wait"
 		}
 		sent = id

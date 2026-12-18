@@ -9,12 +9,13 @@ import (
 )
 
 type Result struct {
-	LastUsage json.RawMessage   `json:"-"` // one Claude or agy call, never its aggregate
-	Retained  map[[32]byte]bool `json:"-"` // exact Codex inputs surviving compaction
-	Model     string            `json:"-"` // from the final assistant event or the verified RPC thread
-	Compacted bool              `json:"-"`
-	Text      string            `json:"result"`
-	Usage     json.RawMessage   `json:"usage"`
+	ContextWindow int64             `json:"-"` // full usable window, before the auto-compact threshold
+	LastUsage     json.RawMessage   `json:"-"` // one Claude or agy call, never its aggregate
+	Retained      map[[32]byte]bool `json:"-"` // exact Codex inputs surviving compaction
+	Model         string            `json:"-"` // from the final assistant event or the verified RPC thread
+	Compacted     bool              `json:"-"`
+	Text          string            `json:"result"`
+	Usage         json.RawMessage   `json:"usage"`
 }
 type Stream interface {
 	Send(context.Context, string, func(string)) (Result, error)

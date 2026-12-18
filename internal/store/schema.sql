@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS partial_usage(seq INTEGER PRIMARY KEY REFERENCES inbo
  fresh INTEGER NOT NULL,cached INTEGER NOT NULL,generated INTEGER NOT NULL);
 -- Presentation metadata stays outside the text used for context and handoffs.
 CREATE TABLE IF NOT EXISTS answer_models(seq INTEGER PRIMARY KEY REFERENCES inbox(seq) ON DELETE CASCADE,label TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS answer_details(seq INTEGER PRIMARY KEY REFERENCES answer_models(seq) ON DELETE CASCADE,
+ effort TEXT NOT NULL, used INTEGER NOT NULL, capacity INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS research_queue(uid INTEGER PRIMARY KEY,payload TEXT);
 CREATE TABLE IF NOT EXISTS attachment(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),file_id TEXT NOT NULL,kind TEXT NOT NULL);
 -- Per-conversation choices are ordered against inbox sequence numbers. A job

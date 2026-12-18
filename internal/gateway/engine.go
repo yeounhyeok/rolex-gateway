@@ -478,6 +478,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	t.LastUsage, t.Retained = result.LastUsage, result.Retained
 	if confirmed && g.routing {
 		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
+		t.ContextWindow = result.ContextWindow
 	}
 	elapsed := time.Since(prepared).Milliseconds()
 	if confirmed && exportDir != "" {
@@ -552,7 +553,7 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 	if e = g.db.CompleteDelivery(d, id, false); e != nil {
 		return e
 	}
-	if err == nil && d.Command == "/restart" && d.EditID == 0 {
+	if err == nil && d.Command == "/restart" && d.RestartAckID == 0 {
 		g.mu.Lock()
 		g.restartPending = true
 		g.mu.Unlock()

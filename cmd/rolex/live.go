@@ -55,6 +55,45 @@ func header(tools []string) string {
 }
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
 
+func tokenSize(n int64) string {
+	if n < 1000 {
+		return fmt.Sprint(n)
+	}
+	if n >= 1_000_000 {
+		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/1_000_000), "0"), ".") + "M"
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1000), ".0") + "k"
+}
+
+func answerFooter(d store.Delivery) string {
+	model := d.ModelLabel
+	if model == "" {
+		return ""
+	}
+	effort := d.Effort
+	switch effort {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		if strings.HasPrefix(model, "Antigravity · ") {
+			model = strings.TrimSuffix(model, "-"+effort)
+		}
+	default:
+		effort = "자동"
+	}
+	usage := "—"
+	if d.ContextUsed > 0 {
+		usage = tokenSize(d.ContextUsed)
+		if d.ContextWindow > 0 {
+			pct := float64(d.ContextUsed) * 100 / float64(d.ContextWindow)
+			percent := strings.TrimSuffix(fmt.Sprintf("%.1f", pct), ".0") + "%"
+			if pct < 0.1 {
+				percent = "<0.1%"
+			}
+			usage = percent + " (" + usage + "/" + tokenSize(d.ContextWindow) + ")"
+		}
+	}
+	return model + " · " + effort + " · 컨텍스트 " + usage
+}
+
 // Reserve space for the footer even when a streaming edit falls back to send.
 func finalText(body, model string) string {
 	const notice = "\n… 텔레그램 길이 제한으로 일부만 표시합니다."
@@ -257,7 +296,7 @@ func finishLive(ctx context.Context, g *gateway.Engine, wire liveWire, d *store.
 		prefix += fmt.Sprintf("⏱ %s %s · 도구 %d회\n\n", phase, end.Sub(v.Started).Truncate(time.Second), v.ToolCount)
 	}
 	if l.Msg > 0 {
-		if err := wire.Edit(ctx, d.Scope, l.Msg, finalText(prefix+d.Body, d.ModelLabel)); err == nil {
+		if err := wire.Edit(ctx, d.Scope, l.Msg, finalText(prefix+d.Body, answerFooter(*d))); err == nil {
 			return l.Msg
 		} else {
 			fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)

@@ -227,6 +227,22 @@ func (c *Client) SendWithKeys(ctx context.Context, d store.Delivery, keys telegr
 	return sent.ID, nil
 }
 
+// RestartNotice is the single source-less system message. Only the enrolled
+// private owner can receive it, and no model or chat text can enter it.
+func (c *Client) RestartNotice(ctx context.Context, owner telegram.Scope) error {
+	if c.botID <= 0 || owner.Kind != "dm" || owner.Access != "owner-dm" || owner.Chat <= 0 || owner.Chat != owner.Sender || owner.Chat == c.botID || owner.Thread != 0 {
+		return telegram.Denied
+	}
+	var sent telegram.Message
+	if err := c.postAttempt(ctx, "sendMessage", map[string]any{"chat_id": owner.Chat, "text": store.RestartMessage}, &sent, false); err != nil {
+		return err
+	}
+	if sent.ID <= 0 || sent.Chat.Type != "private" || sent.Chat.ID != owner.Chat || !sent.From.Bot || sent.From.ID != c.botID || sent.Text != store.RestartMessage {
+		return errResponse
+	}
+	return nil
+}
+
 // Typing is ephemeral, never an outbox entry or a retried message.
 func (c *Client) Typing(ctx context.Context, s telegram.Scope) error {
 	valid := s.Kind == "topic" && s.Chat < 0 && s.Thread > 0 || s.Kind == "dm" && s.Chat > 0 && s.Thread == 0

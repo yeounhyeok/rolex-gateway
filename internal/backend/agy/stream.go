@@ -335,7 +335,7 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			backend.TextComplete(ctx, r.Response)
 			u, last := s.measure(ctx, content, r.Response, r.Usage)
 			s.Conversation, s.PromptHash = s.id, hash
-			return backend.Result{Text: r.Response, Usage: u, LastUsage: last, Model: s.Model}, ctx.Err()
+			return backend.Result{Text: r.Response, Usage: u, LastUsage: last, Model: s.Model, ContextWindow: contextWindow(s.Model)}, ctx.Err()
 		}
 	}
 	if ctx.Err() != nil {
