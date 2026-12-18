@@ -315,8 +315,14 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			g.applyLessons(&t, original)
 		}
 		if g.routing {
-			h, e := g.db.Handoff(t)
+			h, e := g.db.AwaitHandoff(ctx, t)
 			if e != nil {
+				if ctx.Err() != nil {
+					if err := g.db.Reject(t); err != nil && !errors.Is(err, store.Stale) {
+						return err
+					}
+					return nil
+				}
 				return g.db.Reject(t)
 			}
 			interrupted, err := g.db.InterruptedContext(t)
@@ -338,6 +344,9 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 						t.Text = room + hint + "[현재 발신자의 요청]\n" + t.Text
 					}
 				}
+			}
+			if g.live != nil && (h != "" || interrupted != "") {
+				fmt.Fprintf(os.Stderr, "seq=%d handoff_chars=%d interrupted_chars=%d\n", t.Seq, len([]rune(h)), len([]rune(interrupted)))
 			}
 			t.Text = h + interrupted + t.Text
 		}

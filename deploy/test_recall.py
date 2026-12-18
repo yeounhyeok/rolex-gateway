@@ -8,6 +8,30 @@ import recall
 
 
 class SearchTest(unittest.TestCase):
+    def test_switch_pages_and_merged_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with sqlite3.connect(root/'rolex.db') as db:
+                db.executescript("""CREATE TABLE inbox(seq,scope,job,cmd,state,body);
+                   CREATE TABLE bindings(scope,job,native);
+                   CREATE TABLE confirmed_turns(seq,native);
+                   CREATE TABLE outbox(seq,state,body);
+                   CREATE TABLE chat_merges(parent,seq);
+                   INSERT INTO bindings VALUES('scope',0,'live');
+                   INSERT INTO inbox VALUES(1,'scope',0,'','done','request'),
+                     (2,'scope',0,'','merged','correction'),(3,'elsewhere',0,'','merged','wrong'),
+                     (4,'scope',0,'/skill','done','spec'||char(10)||'user request'),
+                     (5,'scope',0,'','done','not sent'),(6,'scope',0,'/skill','running','current');
+                   INSERT INTO confirmed_turns VALUES(1,'live'),(4,'live'),(5,'live');
+                   INSERT INTO outbox VALUES(1,'sent','first'),(4,'sent','second'),(5,'unknown','wrong');
+                   INSERT INTO chat_merges VALUES(1,2),(1,3);""")
+            rows=json.loads(recall.before_turn(root,6,6))
+            self.assertEqual([4,1],[r['id'] for r in rows])
+            self.assertEqual('user request',rows[0]['question'])
+            self.assertEqual('request\n\ncorrection',rows[1]['question'])
+            self.assertEqual([rows[1]],json.loads(recall.before_turn(root,6,4)))
+            self.assertEqual(rows[1]['question'],json.loads(recall.delivered_turn(root,6,1))['question'])
+
     def test_delivered_turn(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

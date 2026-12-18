@@ -99,11 +99,11 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 
 // The old process may have stopped before recording even its first input.
 // Include the contiguous interrupted user messages, never intermediate
-// assistant output or a previous execution approval. Respect route changes.
+// assistant output or a previous execution approval. A model selection does
+// not end the chat. Explicit stops, new chats and skill commands still do.
 func (s *Store) redirectedContext(t Turn) (string, error) {
 	rows, err := s.db.Query(`SELECT state,body FROM inbox WHERE scope=? AND job=0 AND cmd IN ('','/new','/stop','/skill') AND seq<?
-		AND seq>coalesce((SELECT max(seq) FROM route_changes WHERE scope=? AND seq<?),0)
-		AND created>=unixepoch()-86400 ORDER BY seq DESC LIMIT 12`, t.Scope.Key(), t.Seq, t.Scope.Key(), t.Seq)
+		AND created>=unixepoch()-86400 ORDER BY seq DESC LIMIT 12`, t.Scope.Key(), t.Seq)
 	if err != nil {
 		return "", err
 	}
@@ -118,8 +118,9 @@ func (s *Store) redirectedContext(t Turn) (string, error) {
 		if state != "redirected" && state != "merged" {
 			break
 		}
+		body = handoffField(body, 4096)
 		size += utf8.RuneCountInString(body)
-		if size > 6000 {
+		if size > 6000 && confirmed > 0 {
 			break
 		}
 		parts = append(parts, body)

@@ -177,3 +177,44 @@ func TestReferenceBudgetAndDedup(t *testing.T) {
 		must(t, db.Finish(turn, "done", nil, true))
 	}
 }
+
+// Exercise the inline picker all the way through to the next backend input.
+// The stub echoes each question, making the first answer exceed 1,000 runes.
+func TestInlineModelSwitchPreservesDeliveredContext(t *testing.T) {
+	ctx := context.Background()
+	db := fresh(t, filepath.Join(t.TempDir(), "picker-switch"))
+	var opened []store.Turn
+	g := New(db, policy, func(v store.Turn) (session.Stream, error) {
+		opened = append(opened, v)
+		return stub{}, nil
+	})
+	defer g.Close()
+	g.yolo = true
+	g.model = "sonnet"
+	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
+	g.history = &privateHistory{}
+	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{Default: "gpt-test", Models: []string{"gpt-test"}}))
+	input(t, g, update(1, strings.Repeat("긴", 1100)+"고유표시"))
+	must(t, g.Work(ctx))
+	deliver(t, g, 301)
+	input(t, g, update(2, "/model"))
+	d := deliver(t, g, 302)
+	menu, err := g.Picker(d.Scope, d.Command, d.Seq, "home")
+	must(t, err)
+	m := *update(2, "").Message
+	m.ID = 302
+	m.From = telegram.User{ID: 11, Bot: true}
+	q := telegram.Callback{ID: "switch", Message: &m, From: telegram.User{ID: 42}, Data: menu.Keys[0][1].Data}
+	_, models, err := g.Click(ctx, 3, &q)
+	must(t, err)
+	q.Data = models.Keys[0][0].Data
+	_, _, err = g.Click(ctx, 4, &q)
+	must(t, err)
+	input(t, g, update(5, "이어가자"))
+	must(t, g.Work(ctx))
+	if len(opened) != 2 || opened[1].Backend != "codex" || strings.Count(opened[1].Text, "고유표시") != 2 ||
+		!strings.Contains(opened[1].Text, "private detail") || !strings.HasSuffix(opened[1].Text, "이어가자") {
+		t.Fatal("picker lost delivered context")
+	}
+}

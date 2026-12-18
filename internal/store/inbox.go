@@ -475,6 +475,7 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 			return t, qe
 		}
 		var more []int64
+		var included []int64
 		for rows.Next() {
 			var seq int64
 			var c, b string
@@ -489,9 +490,18 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 			// A repeated mention while queued requests one answer.
 			if t.Scope.Access != "research-owner" || b != t.Text {
 				t.Text += "\n\n" + b
+				included = append(included, seq)
 			}
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return t, err
+		}
+		for _, seq := range included {
+			if _, e = tx.Exec("INSERT INTO chat_merges(parent,seq) VALUES(?,?)", t.Seq, seq); e != nil {
+				return t, e
+			}
+		}
 		for _, seq := range more {
 			if _, e = tx.Exec(`UPDATE inbox SET state='merged' WHERE seq=?`, seq); e != nil {
 				return t, e

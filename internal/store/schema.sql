@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS context_segments(
 CREATE INDEX IF NOT EXISTS latest_segment ON context_segments(native,backend,seq);
 CREATE TABLE IF NOT EXISTS chat_flags(
  seq INTEGER PRIMARY KEY REFERENCES inbox(seq), ready_ms INTEGER NOT NULL DEFAULT 0);
+-- Link the additional user messages actually included in a merged prompt.
+CREATE TABLE IF NOT EXISTS chat_merges(
+ parent INTEGER NOT NULL REFERENCES inbox(seq),seq INTEGER PRIMARY KEY REFERENCES inbox(seq), CHECK(seq>parent));
+CREATE INDEX IF NOT EXISTS merged_parent ON chat_merges(parent,seq);
 CREATE TABLE IF NOT EXISTS input_proof(
  native TEXT NOT NULL,name TEXT NOT NULL,proof BLOB NOT NULL CHECK(length(proof)=32),
  PRIMARY KEY(native,name),FOREIGN KEY(native,name) REFERENCES supplied(native,name) ON DELETE CASCADE);

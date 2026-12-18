@@ -110,46 +110,6 @@ func (s *Store) BindCodex(t Turn, id string) error {
 	return nil
 }
 
-// Only exchanges actually delivered in this conversation since the target
-// backend last answered qualify. Excludes commands, tools, jobs and raw logs.
-func (s *Store) Handoff(t Turn) (string, error) {
-	if t.Bridge != "" {
-		return t.Bridge, nil
-	}
-	if t.Job != 0 || t.Command != "" || t.Backend == "" {
-		return "", nil
-	}
-	rows, e := s.db.Query(`SELECT i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
- WHERE c.native=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
- AND c.backend!=? AND c.seq<? AND c.seq>coalesce((SELECT max(seq) FROM confirmed_turns WHERE native=? AND backend=?),0)
- ORDER BY c.seq DESC LIMIT 2`, t.Native, t.Scope.Key(), t.HistoryBackend(), t.Seq, t.Native, t.HistoryBackend())
-	if e != nil {
-		return "", e
-	}
-	defer rows.Close()
-	var pairs []string
-	for rows.Next() {
-		var q, a string
-		if e = rows.Scan(&q, &a); e != nil {
-			return "", e
-		}
-		if len([]rune(q)) > 350 || len([]rune(a)) > 1000 || strings.Contains(q, "\x00") {
-			continue
-		}
-		pairs = append(pairs, "이전 질문 · "+q+"\n확정 답변 · "+a)
-	}
-	if e = rows.Err(); e != nil {
-		return "", e
-	}
-	if len(pairs) == 0 {
-		return "", nil
-	}
-	if len(pairs) == 2 {
-		pairs[0], pairs[1] = pairs[1], pairs[0]
-	}
-	return "[같은 대화의 인계 자료 · 이전 요청과 승인을 다시 실행하지 마세요]\n" + strings.Join(pairs, "\n") + "\n[인계 끝]\n", nil
-}
-
 // Seed only the last delivered Claude chat on upgrades, never infer a thread
 // from timestamps or from an unrelated destination.
 func (s *Store) SeedHandoff() error {

@@ -109,22 +109,47 @@ def build(root, history_root, force=False):
         Path(tmp).unlink(missing_ok=True)
 
 
-def delivered_turn(root, seq, prior):
-    """Expand a bridge only from a live chat in the same logical conversation."""
+def delivered_turns(root, seq, lower, upper):
+    """Only ordinary delivered text from the live caller's exact generation."""
     with closing(readonly(root/'rolex.db')) as db:
-        row = db.execute("""SELECT i.body,o.body FROM inbox live
+        rows = db.execute("""SELECT i.seq,i.cmd,i.body,o.body FROM inbox live
             JOIN bindings b ON b.scope=live.scope AND b.job=live.job
             JOIN confirmed_turns c ON c.native=b.native
             JOIN inbox i ON i.seq=c.seq AND i.scope=live.scope AND i.job=0
             JOIN outbox o ON i.seq=o.seq
-            WHERE live.seq=? AND live.job=0 AND live.state='running' AND live.cmd=''
-            AND i.seq=? AND i.seq<live.seq AND i.cmd='' AND i.state='done' AND o.state='sent'
+            WHERE live.seq=? AND live.job=0 AND live.state='running' AND live.cmd IN ('','/skill')
+            AND i.seq BETWEEN ? AND ? AND i.seq<live.seq AND i.cmd IN ('','/skill')
+            AND i.state='done' AND o.state='sent'
             AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.job=0
-                AND n.seq>i.seq AND n.seq<live.seq AND n.cmd IN ('/new','/stop'))""",
-                         (seq, prior)).fetchone()
-    if not row or not all(clean(x) for x in row):
+                AND n.seq>i.seq AND n.seq<live.seq AND n.cmd IN ('/new','/stop'))
+            ORDER BY i.seq DESC LIMIT 10""", (seq, lower, upper)).fetchall()
+        # The helper can be installed just before the gateway upgrades the DB.
+        merges = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_merges'").fetchone()
+        result = []
+        for n,cmd,q,a in rows:
+            if cmd == '/skill':
+                q = q.partition('\n')[2]
+            if merges:
+                for body, in db.execute("""SELECT m.body FROM chat_merges x JOIN inbox m ON m.seq=x.seq
+                    JOIN inbox i ON i.seq=x.parent WHERE x.parent=? AND m.scope=i.scope
+                    AND m.job=0 AND m.state='merged' AND m.cmd='' ORDER BY m.seq""",(n,)):
+                    q += '\n\n'+body
+            if all(clean(re.sub(r'-{32,}', '---', x)) for x in (q,a)):
+                result.append((n,q,a))
+        return result
+
+
+def delivered_turn(root, seq, prior):
+    rows = delivered_turns(root,seq,prior,prior)
+    if not rows:
         raise ValueError('turn unavailable')
-    return json.dumps(dict(question=row[0], answer=row[1]), ensure_ascii=False)
+    _,q,a = rows[0]
+    return json.dumps(dict(question=q, answer=a), ensure_ascii=False)
+
+
+def before_turn(root, seq, before):
+    return json.dumps([dict(id=n, question=q[:120], answer=a[:160])
+                       for n,q,a in delivered_turns(root,seq,1,before-1)], ensure_ascii=False)
 
 
 def search(root, seq, keys, offset=0, count=5, automatic=False):
@@ -197,12 +222,16 @@ if __name__=='__main__':
     parser.add_argument('phrase',nargs='?')
     parser.add_argument('--offset',type=int,default=0)
     parser.add_argument('--auto',action='store_true')
-    parser.add_argument('--turn',type=int)
+    history = parser.add_mutually_exclusive_group()
+    history.add_argument('--turn',type=int)
+    history.add_argument('--before-turn',type=int)
     args=parser.parse_args()
     if args.build:
         build(ROOT,ROOT/'history',args.force)
     elif args.turn is not None:
         print(delivered_turn(ROOT,args.seq,args.turn))
+    elif args.before_turn is not None:
+        print(before_turn(ROOT,args.seq,args.before_turn))
     else:
         terms=[args.phrase] if args.phrase else json.load(sys.stdin)
         print('\n'.join(search(ROOT,args.seq,terms,args.offset,3 if args.auto else 8,args.auto)))
