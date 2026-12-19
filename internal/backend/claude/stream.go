@@ -91,7 +91,13 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 		permitted = selectTools(permitted, c.LocalOnly)
 		tools = strings.Join(permitted, ",")
 		var err error
-		lease, err = os.OpenFile(filepath.Join(c.Home, "worker.lease"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+		// Independent direct sessions share a login lease. Cron and
+		// restricted clients still take an exclusive lease.
+		lock := syscall.LOCK_EX
+		if yolo {
+			lock = syscall.LOCK_SH
+		}
+		lease, err = c.lease(lock)
 		if err != nil {
 			return nil, ErrAccount
 		}
@@ -100,15 +106,6 @@ func (c Config) start(id string, resume, ownerTools, agent bool) (*Client, error
 				lease.Close()
 			}
 		}()
-		// Independent direct sessions share a login lease. Cron and
-		// restricted clients still take an exclusive lease.
-		lock := syscall.LOCK_EX
-		if yolo {
-			lock = syscall.LOCK_SH
-		}
-		if syscall.Flock(int(lease.Fd()), lock|syscall.LOCK_NB) != nil {
-			return nil, ErrAccount
-		}
 	}
 	args := []string{"-p", "--max-turns", limit, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", tools, "--strict-mcp-config", "--disable-slash-commands", "--append-system-prompt", c.Prompt}
 	if c.Effort != "" {
@@ -183,9 +180,13 @@ type event struct {
 	Tools                 []string          `json:"tools"`
 	Servers               []json.RawMessage `json:"mcp_servers"`
 	Parent                string            `json:"parent_tool_use_id"`
-	Event                 struct{ Delta struct{ Type, Text string } }
-	APIError              bool `json:"isApiErrorMessage"`
-	Message               struct {
+	Event                 struct {
+		Delta        struct{ Type, Text string }
+		ContentBlock struct{ Type string } `json:"content_block"`
+	}
+	APIError       bool `json:"is_api_error_message"`
+	LegacyAPIError bool `json:"isApiErrorMessage"`
+	Message        struct {
 		Model   string
 		Usage   json.RawMessage
 		Content []struct {
@@ -261,7 +262,7 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 	var lastUsage json.RawMessage
 	started := false
 	var answerModel string
-	var refusal error
+	var apiMessage string
 	for c.scan.Scan() {
 		// User echoes and background task notifications have different message
 		// schemas (in particular string content). Do not parse them as assistant turns.
@@ -274,6 +275,9 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 			return zero, &backend.Failure{Code: "invalid_json"}
 		}
 		if h.Parent != "" {
+			if h.Type == "assistant" || h.Type == "stream_event" {
+				started = true
+			}
 			continue
 		}
 		switch h.Type {
@@ -318,22 +322,26 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 				c.initialized = true
 			}
 		case "stream_event":
+			if v.Event.ContentBlock.Type == "tool_use" || v.Event.Delta.Type == "text_delta" && v.Event.Delta.Text != "" {
+				started = true
+			}
 			if v.Event.Delta.Type == "text_delta" && delta != nil && v.ID == c.id {
 				delta(v.Event.Delta.Text)
 			}
 		case "assistant":
 			if v.ID == c.id {
-				if v.Message.Model != "<synthetic>" && !v.APIError {
+				apiError := v.APIError || v.LegacyAPIError
+				if v.Message.Model != "<synthetic>" && !apiError {
 					lastUsage = v.Message.Usage
 				}
 				for _, b := range v.Message.Content {
 					if b.Type == "tool_use" {
 						started = true
 					}
-					if b.Type == "text" && v.Message.Model == "<synthetic>" && v.APIError {
-						refusal = classifyRefusal(b.Text)
+					if b.Type == "text" && v.Message.Model == "<synthetic>" && apiError {
+						apiMessage = b.Text
 					}
-					if b.Type == "text" && !v.APIError {
+					if b.Type == "text" && !apiError {
 						started = true
 						if v.Message.Model != "<synthetic>" {
 							backend.TextComplete(ctx, b.Text)
@@ -354,15 +362,15 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 		case "control_request":
 			return zero, &backend.Failure{Code: "control_request"}
 		case "result":
-			if !started && v.ID == c.id && v.Failed != nil && *v.Failed {
-				if refusal == nil {
-					refusal = classifyRefusal(v.Text)
-				}
-				if refusal != nil {
-					return zero, refusal
-				}
-			}
 			if v.Failed != nil && *v.Failed {
+				if v.ID == c.id {
+					if apiMessage == "" {
+						apiMessage = v.Text
+					}
+					if failure := classifyAPIError(apiMessage, started); failure != nil {
+						return zero, failure
+					}
+				}
 				code := "model_error"
 				if v.Subtype == "error_max_turns" {
 					code = "max_turns"
@@ -391,13 +399,29 @@ func (c *Client) Send(ctx context.Context, text string, delta func(string)) (Res
 	return zero, &backend.Failure{Code: "stream_closed"}
 }
 
-func classifyRefusal(s string) error {
+// Only a failed result in the current session can confirm a refusal.
+// Never include arbitrary provider text in the journal or Telegram.
+func classifyAPIError(s string, started bool) error {
 	s = strings.ToLower(strings.TrimSpace(s))
 	switch {
-	case strings.HasPrefix(s, "failed to refresh oauth token"), strings.HasPrefix(s, "not logged in"), strings.HasPrefix(s, "invalid api key"):
+	case strings.HasPrefix(s, "failed to refresh oauth token"), strings.HasPrefix(s, "not logged in"), strings.HasPrefix(s, "invalid api key"), strings.HasPrefix(s, "api error: 401"):
+		if started {
+			return &backend.Failure{Code: "auth_interrupted"}
+		}
 		return ErrAuthRefresh
 	case strings.HasPrefix(s, "you've hit your limit"), strings.HasPrefix(s, "you’ve hit your limit"):
+		if started {
+			return &backend.Failure{Code: "limit_interrupted"}
+		}
 		return ErrLimit
+	case strings.HasPrefix(s, "api error: 429"):
+		return &backend.Failure{Code: "rate_limited"}
+	case strings.HasPrefix(s, "api error: 5"), strings.HasPrefix(s, "api error: overloaded"):
+		return &backend.Failure{Code: "provider_busy"}
+	case strings.HasPrefix(s, "api error: 403"):
+		return &backend.Failure{Code: "access_denied"}
+	case strings.HasPrefix(s, "prompt is too long"), strings.HasPrefix(s, "context window exceeded"):
+		return &backend.Failure{Code: "context_full"}
 	}
 	return nil
 }

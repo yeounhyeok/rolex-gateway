@@ -78,6 +78,9 @@ func metadata(ctx context.Context, path string, headers map[string]string, out a
 	if path == "/api/oauth/usage" && resp.StatusCode == http.StatusTooManyRequests {
 		return quotaThrottle{retryDelay(resp.Header.Get("Retry-After"), time.Now())}
 	}
+	if path == "/api/oauth/usage" && resp.StatusCode == http.StatusUnauthorized {
+		return ErrAuthRefresh
+	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) != nil {
 		return ErrAccount
 	}
@@ -199,12 +202,34 @@ type UsageCache struct {
 	mu        sync.RWMutex
 	values    map[Identity]Limits
 	checks    map[Identity]quotaCheck
+	holds     map[Identity]refusalHold
+}
+
+type refusalHold struct {
+	until time.Time
+	limit bool
+}
+
+// Do not replay the turn. A negative signal from the model applies to
+// future allocations even when an older metadata poll completes later.
+func (u *UsageCache) Refused(id Identity, limit bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.holds == nil {
+		u.holds = make(map[Identity]refusalHold)
+	}
+	u.holds[id] = refusalHold{time.Now().Add(3 * time.Minute), limit}
 }
 
 type quotaCheck struct {
 	observed, retry     time.Time
+	expiry              time.Time
 	backoff             time.Duration
 	cached, unavailable bool
+}
+
+func (c quotaCheck) invalid(now time.Time) bool {
+	return c.unavailable || !c.expiry.IsZero() && !c.expiry.After(now)
 }
 
 // A short outage must not erase a known cap. Normal readings expire
@@ -230,7 +255,7 @@ func (u *UsageCache) update(id Identity, now time.Time, next Limits, verified bo
 	}
 	c := u.checks[id]
 	switch {
-	case !verified:
+	case !verified || err == ErrAuthRefresh:
 		delete(u.values, id)
 		c = quotaCheck{unavailable: true}
 	case err == nil:
@@ -254,7 +279,7 @@ func (u *UsageCache) Snapshot(ids [2]Identity) [2]backend.Load {
 	var loads [2]backend.Load
 	for i, id := range ids {
 		loads[i] = u.current(id, now).load(now)
-		loads[i].Unavailable = u.checks[id].unavailable
+		loads[i].Unavailable = u.checks[id].invalid(now) || u.holds[id].until.After(now)
 	}
 	return loads
 }
@@ -277,6 +302,13 @@ func (u *UsageCache) Quotas(ids [2]Identity) (result [2]backend.QuotaWindows) {
 	for i, id := range ids {
 		l := u.current(id, now)
 		result[i] = backend.QuotaWindows{FiveHour: convert(l.Session), Week: convert(l.Week), Observed: u.checks[id].observed}
+		if hold := u.holds[id]; hold.until.After(now) && hold.limit {
+			result[i].Notice = "요청 제한 · 배정 대기"
+		} else if u.checks[id].invalid(now) || hold.until.After(now) {
+			result[i].Notice = "인증 갱신 대기"
+		} else if u.checks[id].retry.After(now) && !l.load(now).Known {
+			result[i].Notice = "한도 조회 대기"
+		}
 	}
 	return
 }
@@ -295,7 +327,7 @@ func (u *UsageCache) Summary(ids [2]Identity) string {
 	for i, id := range ids {
 		l, c := u.current(id, now), u.checks[id]
 		suffix := ""
-		if c.unavailable {
+		if c.invalid(now) {
 			suffix = " · 로그인 확인 필요"
 		} else if c.cached && l.load(now).Known {
 			suffix = fmt.Sprintf(" · %d분 전 조회", int(now.Sub(c.observed).Minutes()))
@@ -307,8 +339,8 @@ func (u *UsageCache) Summary(ids [2]Identity) string {
 	return strings.Join(lines, "\n")
 }
 
-// Read only the current access token for the enrolled CLI. The CLI alone
-// owns refresh, storage and sign-in. Back off separately for each login.
+// The CLI owns automatic rotation. Only its current access token is needed
+// for the quota endpoint. Back off separately for each login.
 func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 	// A status refresh and the routing poll may arrive together. Avoid
 	// duplicate calls and respect each account's independent retry window.
@@ -322,7 +354,8 @@ func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 	u.attempted = time.Now()
 	var wg sync.WaitGroup
 	var next [2]Limits
-	var verified, skip [2]bool
+	var expiry [2]time.Time
+	var verified, skip, busy [2]bool
 	var failures [2]error
 	u.mu.RLock()
 	for i, id := range p.IDs {
@@ -333,24 +366,42 @@ func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			st, e := c.probe(ctx)
+			guard, err := c.lease(syscall.LOCK_SH)
+			if err != nil {
+				busy[i] = err == syscall.EWOULDBLOCK
+				return
+			}
+			defer guard.Close()
+			token, e := c.access()
 			if e != nil {
 				return
 			}
-			if fp, e := st.identity(c.Home); e != nil || fp != p.IDs[i].Fingerprint {
+			// Short interactive /status deadlines must not interrupt a
+			// renewal. Leave it to the independent two-minute poll.
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 25*time.Second {
+				c.renewIfDue(ctx, token)
+				if time.Until(time.UnixMilli(token.ExpiresAt)) <= 4*time.Minute && ctx.Err() == nil {
+					fresh, err := c.access()
+					fmt.Fprintf(os.Stderr, "Claude %d renewal extended=%t\n", i+1, err == nil && fresh.ExpiresAt > token.ExpiresAt)
+				}
+			}
+			if !c.matches(ctx, p.IDs[i]) {
 				return
 			}
+			token, e = c.access()
+			if e != nil {
+				return
+			}
+			expiry[i] = time.UnixMilli(token.ExpiresAt)
 			verified[i] = true
 			if skip[i] {
 				return
 			}
-			raw, e := privateValue(filepath.Join(c.Home, ".claude", ".credentials.json"))
-			var doc struct{ ClaudeAiOauth struct{ AccessToken string } }
-			if e != nil || json.Unmarshal(raw, &doc) != nil || doc.ClaudeAiOauth.AccessToken == "" {
+			if !expiry[i].After(time.Now()) {
 				failures[i] = ErrAccount
 				return
 			}
-			failures[i] = metadata(ctx, "/api/oauth/usage", map[string]string{"Authorization": "Bearer " + doc.ClaudeAiOauth.AccessToken, "anthropic-beta": "oauth-2025-04-20"}, &next[i])
+			failures[i] = metadata(ctx, "/api/oauth/usage", map[string]string{"Authorization": "Bearer " + token.AccessToken, "anthropic-beta": "oauth-2025-04-20"}, &next[i])
 		}()
 	}
 	wg.Wait()
@@ -360,8 +411,14 @@ func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for i, id := range p.IDs {
+		if busy[i] {
+			continue
+		}
 		if !skip[i] || !verified[i] {
 			u.update(id, time.Now(), next[i], verified[i], failures[i])
 		}
+		check := u.checks[id]
+		check.expiry = expiry[i]
+		u.checks[id] = check
 	}
 }

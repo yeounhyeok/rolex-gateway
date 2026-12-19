@@ -138,3 +138,35 @@ func TestDualPinAndDrift(t *testing.T) {
 		t.Fatal("nonowner used private account")
 	}
 }
+
+func TestClaudeRefreshRefusalRoutesOnlyNextMessage(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	ids := [2]claude.Identity{{Name: claude.First, Fingerprint: "1"}, {Name: claude.Second, Fingerprint: "2"}}
+	f := &refuse{}
+	var opened []store.Turn
+	g := New(db, policy, func(v store.Turn) (session.Stream, error) {
+		opened = append(opened, v)
+		return f, nil
+	})
+	defer g.Close()
+	var cache claude.UsageCache
+	g.ClaudeRefused = cache.Refused
+	g.yolo = true
+	g.dual(telegram.Scope{Sender: 42, Bot: policy().Bot}, ids, cache.Snapshot)
+	pin := g.prepare
+	g.prepare = func(v *store.Turn) error { v.Backend = "claude"; return pin(v) }
+	send := func(seq int64, body string) string {
+		input(t, g, update(seq, body))
+		must(t, g.Work(context.Background()))
+		return deliver(t, g, seq+500).Body
+	}
+	send(1, "first")
+	msg := send(2, "second")
+	if f.n != 2 || !strings.Contains(msg, "Claude 1 인증") || !strings.Contains(msg, "rolex_login.sh 1") {
+		t.Fatal("unexpected retry or missing guidance", f.n, msg)
+	}
+	send(3, "third")
+	if f.n != 3 || len(opened) != 2 || opened[1].Slot != claude.Second || opened[1].Native != opened[0].Native || !opened[1].Alternate {
+		t.Fatal("failed login reused or previous session dropped", f.n, len(opened))
+	}
+}

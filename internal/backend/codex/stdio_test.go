@@ -33,7 +33,10 @@ for line in sys.stdin:
  k=m["method"];p=m["params"]
  if k=="initialized":continue
  if k=="initialize":r={"userAgent":"fixture"}
- elif k=="account/read":r=dict(userId="uid",account=dict(type="chatgpt",email="tester@example.invalid"))
+ elif k=="account/read":
+  if p["refreshToken"]:
+   with open("refresh","a") as f:f.write("R")
+  r=dict(userId="uid",account=dict(type="chatgpt",email="tester@example.invalid"))
  elif k=="model/list":r={"data":[dict(model="gpt-fixture",isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="high")])]}
  elif k=="config/read":
   assert p["cwd"]==os.getcwd() and not p["includeLayers"]
@@ -56,6 +59,10 @@ for line in sys.stdin:
    r["thread"]["forkedFromId"]=p["threadId"] if not p["threadId"].endswith("44") else tid
  elif k=="turn/start":
   emit(id=m["id"],result=dict(turn={"id":"t"}))
+  if p["input"][-1]["text"]=="auth":
+   with open("attempt","a") as f:f.write("T")
+   event("turn/completed",turn=dict(status="failed",id="t",error=dict(codexErrorInfo="unauthorized")))
+   continue
   event("item/started",item=dict(type="contextCompaction"))
   event("item/completed",item=dict(type="contextCompaction"))
   event("item/agentMessage/delta",delta="not final")
@@ -106,6 +113,18 @@ for line in sys.stdin:
 	}
 	if _, e = s.Send(ctx, "no final", nil); e == nil {
 		t.Fatal("commentary accepted")
+	}
+	for _, want := range []string{"codex_refreshed", "codex_auth"} {
+		_, err := s.Send(ctx, "auth", nil)
+		if f, ok := err.(*backend.Failure); !ok || f.Code != want {
+			t.Fatal("auth", err)
+		}
+	}
+	for file, want := range map[string]string{"refresh": "R", "attempt": "TT"} {
+		got, _ := os.ReadFile(filepath.Join(dir, file))
+		if string(got) != want {
+			t.Fatal(file, string(got))
+		}
 	}
 	s.Close()
 	for _, expect := range []string{"22", "33", "44"} {

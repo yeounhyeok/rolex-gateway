@@ -124,6 +124,9 @@ def verify(digest):
     for helper in ('peek','usage'):
         if sha(repo/'deploy'/(helper+'.py'))!=sha(activate.root/helper):
             raise SystemExit('installed efficiency helper differs from release')
+    login=Path.home()/'rolex_login.sh'
+    if login.is_symlink() or login.stat().st_mode & 0o777 != 0o700 or sha(repo/'deploy'/login.name)!=sha(login):
+        raise SystemExit('installed login helper differs from release')
     subprocess.run([sys.executable,'-B',activate.root/'health.py','--cron','--history'],check=True)
     subprocess.run([activate.root/'usage','--watch'],check=True)
     print('ROLEX verified',pid,digest,flush=True)

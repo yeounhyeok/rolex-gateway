@@ -3,12 +3,56 @@ package claude
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"rolex/internal/backend"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// Claude Code's stream-json uses snake_case, while the persisted transcript
+// uses camelCase. Neither message is evidence that a tool actually ran.
+func TestStreamAPIError(t *testing.T) {
+	const id = "db697ee4-e07e-4424-a19b-08703936f57c"
+	for _, tc := range []struct {
+		before, field, message string
+		want                   error
+		code                   string
+	}{
+		{"", "is_api_error_message", "Failed to refresh OAuth token: busy", ErrAuthRefresh, ""},
+		{"", "isApiErrorMessage", "Not logged in · Please run /login", ErrAuthRefresh, ""},
+		{"", "is_api_error_message", "You've hit your limit", ErrLimit, ""},
+		{"", "is_api_error_message", "API Error: 503 private detail", nil, "provider_busy"},
+		{`{"type":"assistant","message":{"model":"sonnet","content":[{"type":"text","text":"Not logged in"}]}}`, "is_api_error_message", "Not logged in", nil, "auth_interrupted"},
+		{`{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}`, "is_api_error_message", "Not logged in", nil, "auth_interrupted"},
+		{`{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"x"}}}`, "is_api_error_message", "Failed to refresh OAuth token: busy", nil, "auth_interrupted"},
+		{`{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}`, "is_api_error_message", "You've hit your limit", nil, "limit_interrupted"},
+	} {
+		body := fmt.Sprintf(`{"type":"assistant","session_id":"%s","%s":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"%s"}]}}
+{"type":"result","session_id":"%s","is_error":true,"subtype":"success","result":"%s"}
+`, id, tc.field, tc.message, id, tc.message)
+		if tc.before != "" {
+			body = strings.Replace(tc.before, "{", `{"session_id":"`+id+`",`, 1) + "\n" + body
+		}
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "cli")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nread x\ncat <<'END'\n"+body+"END\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		c, err := (Config{Binary: bin, Home: dir, Dir: dir, Prompt: "test", Model: "fake"}).Open(id, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Send(context.Background(), "hello", nil)
+		c.Close()
+		var failure *backend.Failure
+		if tc.want != nil && !errors.Is(err, tc.want) || tc.code != "" && (!errors.As(err, &failure) || failure.Code != tc.code) {
+			t.Errorf("%s %s after %s: %v", tc.field, tc.message, tc.before, err)
+		}
+	}
+}
 
 func TestRejectOnlyBeforeTool(t *testing.T) {
 	for _, tool := range []bool{false, true} {

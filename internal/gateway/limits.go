@@ -76,6 +76,9 @@ func renderQuota(report backend.QuotaReport, now time.Time, seq int64, resets bo
 	fmt.Fprintf(&out, "**%s**  ·  %s KST", title, now.In(seoul).Format("15:04:05"))
 	row := func(name string, q backend.QuotaWindows) {
 		fmt.Fprintf(&out, "\n\n**%s**", name)
+		if q.Notice != "" {
+			fmt.Fprintf(&out, "  ·  %s", q.Notice)
+		}
 		if !q.Observed.IsZero() && now.Sub(q.Observed) >= time.Minute {
 			fmt.Fprintf(&out, "  ·  %s 조회", q.Observed.In(seoul).Format("15:04"))
 		}

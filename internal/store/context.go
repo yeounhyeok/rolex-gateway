@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // Bad context requests have not reached the CLI. Preserve the old binding.
@@ -10,8 +11,17 @@ func (s *Store) Reject(t Turn) error {
 	return s.reject(t, "자료를 불러오지 못했습니다. 허용된 스킬과 섹션명 또는 프로필 설정을 확인해 주세요.")
 }
 func (s *Store) AccountUnavailable(t Turn) error {
+	if t.Backend == "codex" {
+		return s.reject(t, "Codex 계정 또는 모델을 확인할 수 없습니다. 서버에서 ~/rolex_login.sh status 로 확인해 주세요.")
+	}
+	if t.Backend == "agy" {
+		return s.reject(t, "agy 접근 상태 또는 모델을 확인할 수 없습니다. 서버에서 ~/rolex_login.sh status 로 확인해 주세요.")
+	}
 	if t.Backend == "anthropic-api" {
 		return s.reject(t, "Anthropic API 키 또는 모델을 확인할 수 없습니다. /backend에서 실행기를 변경할 수 있습니다.")
+	}
+	if t.Backend == "claude" {
+		return s.reject(t, "Claude 계정을 배정하지 못했습니다. 운영자는 개인 대화의 /status 에서 한도를, 서버의 ~/rolex_login.sh status 로 인증 상태를 확인해 주세요.")
 	}
 	return s.reject(t, "계정 연결 또는 사용 한도를 확인해 주세요. 다른 실행기로 자동 전환하지 않았습니다.")
 }
@@ -78,7 +88,24 @@ func (s *Store) ProviderRefused(t Turn, limit bool) error {
 	if _, e = tx.Exec("DELETE FROM bindings WHERE native=? AND opened=0", t.Native); e != nil {
 		return e
 	}
-	if e = answer(tx, t.Seq, reason+" 도구 실행 전 멈췄습니다. 이전 대화는 유지됩니다. 잠시 후 다시 요청해 주세요."); e != nil {
+	hint := "잠시 후 다시 요청해 주세요."
+	if t.Backend == "claude" && (t.Slot == "Claude-1-new" || t.Slot == "Claude-2-new") {
+		num := 1
+		if t.Slot == "Claude-2-new" {
+			num = 2
+		}
+		if limit {
+			reason = fmt.Sprintf("Claude %d 사용 한도에 도달했습니다.", num)
+			hint = "운영자는 개인 대화의 /status 에서 남은 한도를 확인할 수 있습니다."
+		} else {
+			reason = fmt.Sprintf("Claude %d 인증 갱신에 실패했습니다.", num)
+			hint = fmt.Sprintf("반복되면 서버 터미널에서 ~/rolex_login.sh %d 를 실행해 주세요.", num)
+		}
+		if t.Job == 0 {
+			hint = "다시 보내시면 사용 가능한 다른 계정을 우선합니다. " + hint
+		}
+	}
+	if e = answer(tx, t.Seq, fmt.Sprintf("요청 #%d · %s 도구 실행 전 멈췄습니다. 이전 대화는 유지됩니다. %s", t.Seq, reason, hint)); e != nil {
 		return e
 	}
 	return tx.Commit()

@@ -24,6 +24,7 @@ import (
 )
 
 type Config struct {
+	refresh                              *refreshGate
 	Binary, Home, Dir, Identity, Default string
 	Models                               []string
 	Efforts                              map[string][]string
@@ -78,6 +79,9 @@ func (c *client) call(method string, params any, out any) error {
 		}
 		if len(v.ID) == 0 {
 			continue
+		}
+		if len(v.Error) > 0 && string(v.ID) == fmt.Sprint(c.next) && unauthorized(v.Error) {
+			return errUnauthorized
 		}
 		if method == "thread/fork" && string(v.ID) == fmt.Sprint(c.next) && len(v.Error) > 0 && len(v.Result) == 0 {
 			return errForkRejected
@@ -134,11 +138,14 @@ func (cfg Config) start(ctx context.Context) (*client, error) {
 	return c, nil
 }
 func (c *client) identity() string {
+	return c.readIdentity(false)
+}
+func (c *client) readIdentity(refresh bool) string {
 	var a struct {
 		UserID  string
 		Account struct{ Type, Email string }
 	}
-	if c.call("account/read", obj{"refreshToken": false}, &a) != nil || a.Account.Type != "chatgpt" || a.UserID == "" || a.Account.Email == "" {
+	if c.call("account/read", obj{"refreshToken": refresh}, &a) != nil || a.Account.Type != "chatgpt" || a.UserID == "" || a.Account.Email == "" {
 		return ""
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(a.UserID+"\x00"+a.Account.Email)))
@@ -152,6 +159,7 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 	stop := context.AfterFunc(ctx, c.kill)
 	defer stop()
 	cfg.Identity = c.identity()
+	cfg.refresh = new(refreshGate)
 	var catalog struct {
 		Data []struct {
 			Model                     string
@@ -378,6 +386,9 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 		request["effort"] = s.Effort
 	}
 	if e := c.call("turn/start", request, &start); e != nil || start.Turn.ID == "" {
+		if errors.Is(e, errUnauthorized) {
+			return zero, s.authFailure()
+		}
 		return zero, backend.ErrProtocol
 	}
 	mu.Lock()
@@ -396,8 +407,11 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 		var p struct {
 			ThreadID, TurnID, Delta, ToModel string
 			Item                             struct{ Type, Text, Phase string }
-			Turn                             struct{ ID, Status string }
-			TokenUsage                       json.RawMessage
+			Turn                             struct {
+				ID, Status string
+				Error      json.RawMessage
+			}
+			TokenUsage json.RawMessage
 		}
 		if json.Unmarshal(v.Params, &p) != nil || p.ThreadID != s.Thread {
 			continue
@@ -407,6 +421,9 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 				continue
 			}
 			if p.Turn.Status != "completed" || strings.TrimSpace(answer) == "" {
+				if unauthorized(p.Turn.Error) {
+					return zero, s.authFailure()
+				}
 				return zero, backend.ErrProtocol
 			}
 			result := backend.Result{Text: answer, Model: model, Usage: s.metered(ctx, start.Turn.ID, stats), Compacted: compacted}

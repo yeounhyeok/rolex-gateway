@@ -14,7 +14,37 @@ import (
 	"time"
 )
 
-// Read the CLIs only on an authenticated status request. The router owns
+// Let the CLI clients maintain their own logins without generating model
+// turns. No credential file access and no fallback to a different provider.
+func maintainLogins(ctx context.Context, c codex.Config, a agy.Config) {
+	tick := time.NewTicker(30 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			check, cancel := context.WithTimeout(ctx, 25*time.Second)
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				q := c.Quota(check)
+				if c.Identity != "" && !q.FiveHour.Known && !q.Week.Known {
+					fmt.Fprintln(os.Stderr, "Codex quota check unavailable")
+				}
+			})
+			wg.Go(func() {
+				q, _ := a.Quota(check)
+				if a.Identity != "" && !q.FiveHour.Known && !q.Week.Known {
+					fmt.Fprintln(os.Stderr, "agy quota check unavailable")
+				}
+			})
+			wg.Wait()
+			cancel()
+		}
+	}
+}
+
+// Refresh the display on authenticated status requests. The router owns
 // Claude's rate-limited cache. A broken provider leaves only its own rows blank.
 func liveLimits(pair claude.Pair, usage *claude.UsageCache, c codex.Config, a agy.Config) func(context.Context) backend.QuotaReport {
 	var mu sync.Mutex

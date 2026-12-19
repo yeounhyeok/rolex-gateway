@@ -248,8 +248,8 @@ func (s *Stream) classify(msg string) error {
 	case strings.Contains(m, "403 forbidden") || strings.Contains(m, "permission_denied") || strings.Contains(m, "disabled in this account") || strings.Contains(m, "terms of service"):
 		block(s.Config.Home)
 		return s.fail("access_denied")
-	case strings.Contains(m, "not logged in") || strings.Contains(m, "unauthenticated"):
-		return backend.ErrAccount
+	case strings.Contains(m, "not logged in") || strings.Contains(m, "unauthenticated") || strings.Contains(m, "invalid_grant"):
+		return s.fail("auth")
 	case strings.Contains(m, "503") || strings.Contains(m, "model_capacity_exhausted"):
 		return s.fail("capacity")
 	case strings.Contains(m, "model") && (strings.Contains(m, "not found") || strings.Contains(m, "invalid") || strings.Contains(m, "unknown")):

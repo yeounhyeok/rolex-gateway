@@ -24,6 +24,7 @@ func (w QuotaWindow) Valid(at time.Time) bool {
 type QuotaWindows struct {
 	FiveHour, Week QuotaWindow
 	Observed       time.Time
+	Notice         string // fixed local status only, never provider text
 }
 
 type QuotaReport struct {

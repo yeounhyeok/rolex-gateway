@@ -1,9 +1,25 @@
 package agy
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestUsageChecksLoginWithoutSendingTurns(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Dir: dir, Home: dir, Identity: identity(dir), Binary: filepath.Join(dir, "agy")}
+	if err := os.WriteFile(cfg.Binary, []byte("#!/bin/sh\necho \"$*\" >> calls\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a, b := cfg.Quota(context.Background())
+	log, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if string(log) != "usage --json\nlogin --status\n" || a.Notice == "" || a.Notice != b.Notice {
+		t.Fatal(string(log), a, b)
+	}
+}
 
 func TestQuotaBuckets(t *testing.T) {
 	const raw = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[

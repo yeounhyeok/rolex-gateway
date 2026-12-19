@@ -12,6 +12,8 @@ func agyFailure(err error, code *string) string {
 	if errors.As(err, &f) {
 		*code = f.Code
 		switch f.Code {
+		case "auth":
+			return "agy 인증을 갱신할 수 없습니다. 서버 터미널에서 ~/rolex_login.sh agy 로 다시 로그인해 주세요."
 		case "capacity":
 			return "Antigravity 서버가 일시적으로 혼잡합니다(503)."
 		case "access_denied":

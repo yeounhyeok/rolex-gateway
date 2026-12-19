@@ -42,6 +42,7 @@ type Engine struct {
 	agy            agy.Config
 	api            claude.API
 	Limits         func(context.Context) backend.QuotaReport
+	ClaudeRefused  func(claude.Identity, bool)
 	harness        *harness
 	yolo           bool
 	RecallPath     string
@@ -444,7 +445,19 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		return e
 	}
 	if errors.Is(err, claude.ErrAccount) {
+		if g.ClaudeRefused != nil && t.Backend == "claude" && t.IdentityHash != "" {
+			g.ClaudeRefused(claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, false)
+		}
 		return accountUnavailable()
+	}
+	var failure *backend.Failure
+	errors.As(err, &failure)
+	if g.ClaudeRefused != nil && t.Backend == "claude" {
+		auth := errors.Is(err, claude.ErrAuthRefresh) || failure != nil && failure.Code == "auth_interrupted"
+		limit := errors.Is(err, claude.ErrLimit) || failure != nil && (failure.Code == "limit_interrupted" || failure.Code == "rate_limited")
+		if auth || limit {
+			g.ClaudeRefused(claude.Identity{Name: t.Slot, Fingerprint: t.IdentityHash}, limit)
+		}
 	}
 	if errors.Is(err, claude.ErrAuthRefresh) || errors.Is(err, claude.ErrLimit) {
 		fmt.Fprintf(os.Stderr, "seq=%d slot=%s provider_refusal=%v\n", t.Seq, t.Slot, err)
@@ -459,7 +472,6 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		fmt.Fprintf(os.Stderr, "seq=%d slot=%s confirmed=%t resume=%t cold=%t prepare_ms=%d first_text_ms=%d total_ms=%d\n", t.Seq, t.Slot, confirmed, t.Resume, cold, prepared.Sub(claimed).Milliseconds(), firstMS, time.Since(claimed).Milliseconds())
 	}
 	if !confirmed {
-		var failure *backend.Failure
 		code := "no_result"
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -467,17 +479,33 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			code = "timeout"
 		case t.Backend == agy.Name:
 			t.Failure = agyFailure(err, &code)
-		case errors.As(err, &failure):
+		case failure != nil:
 			code = failure.Code
-			t.Failure = "Claude 연결에서 정상적인 완료 응답을 받지 못했습니다."
-			if code == "invalid_model" {
+			switch code {
+			case "codex_refreshed":
+				t.Failure = "Codex 인증 오류 후 갱신을 요청하고 등록 계정을 다시 확인했습니다."
+			case "codex_auth":
+				t.Failure = "Codex 인증 오류입니다. 서버 터미널에서 ~/rolex_login.sh codex 로 로그인을 확인해 주세요."
+			case "invalid_model":
 				t.Failure = "선택한 Claude 모델을 사용할 수 없습니다. /model 에서 변경해 주세요."
-			}
-			if code == "max_turns" {
+			case "max_turns":
 				t.Failure = "도구 호출 한도에 도달했습니다."
-			}
-			if code == "model_error" {
+			case "model_error":
 				t.Failure = "Claude가 응답을 완료하기 전에 오류를 반환했습니다."
+			case "auth_interrupted":
+				t.Failure = "응답 도중 Claude 인증 갱신에 실패했습니다."
+			case "limit_interrupted":
+				t.Failure = "응답 도중 Claude 사용 한도에 도달했습니다."
+			case "provider_busy":
+				t.Failure = "Claude 서버가 일시적으로 요청을 처리하지 못했습니다."
+			case "rate_limited":
+				t.Failure = "Claude 요청이 일시적으로 제한됐습니다(429)."
+			case "access_denied":
+				t.Failure = "Claude가 이 요청의 접근을 거부했습니다(403)."
+			case "context_full":
+				t.Failure = "Claude의 입력 길이 한도에 도달했습니다. /new 로 새 대화를 열 수 있습니다."
+			default:
+				t.Failure = "Claude 연결에서 정상적인 완료 응답을 받지 못했습니다."
 			}
 		case t.Backend == "codex":
 			t.Failure = "Codex에서 완료 응답을 받지 못했습니다."

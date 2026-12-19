@@ -64,7 +64,17 @@ func (cfg Config) Quota(ctx context.Context) backend.QuotaWindows {
 		RateLimits          accountLimits
 		RateLimitsByLimitId map[string]accountLimits
 	}
-	if c.identity() != cfg.Identity || c.call("account/rateLimits/read", obj{}, &resp) != nil {
+	if c.identity() != cfg.Identity {
+		return backend.QuotaWindows{Notice: "로그인 확인 필요"}
+	}
+	err = c.call("account/rateLimits/read", obj{}, &resp)
+	if err == errUnauthorized {
+		if !cfg.renew(c) {
+			return backend.QuotaWindows{Notice: "인증 확인 필요"}
+		}
+		err = c.call("account/rateLimits/read", obj{}, &resp)
+	}
+	if err != nil {
 		return backend.QuotaWindows{}
 	}
 	if v, ok := resp.RateLimitsByLimitId["codex"]; ok {

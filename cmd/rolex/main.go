@@ -102,7 +102,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 5 || os.Args[1] != "audit" {
-		fmt.Fprintln(os.Stderr, "usage: rolex test-worker | rolex test-front | rolex history-check HISTORY_HOME MANIFEST BOT_USERNAME | rolex local-check | rolex rehearse | rolex schedule-audit HERMES_HOME | rolex accounts check | rolex accounts login Claude-1-new|Claude-2-new | rolex selftest | rolex context-check HERMES_HOME RELATIVE_PROMPT | rolex audit HERMES_HOME MANIFEST BOT_USERNAME")
+		fmt.Fprintln(os.Stderr, "usage: rolex test-worker | rolex test-front | rolex history-check HISTORY_HOME MANIFEST BOT_USERNAME | rolex local-check | rolex rehearse | rolex schedule-audit HERMES_HOME | rolex accounts check | rolex accounts login|relogin|status Claude-1-new|Claude-2-new | rolex selftest | rolex context-check HERMES_HOME | rolex audit HERMES_HOME MANIFEST BOT_USERNAME")
 		os.Exit(2)
 	}
 	root, e := filepath.Abs(os.Args[2])

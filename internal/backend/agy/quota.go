@@ -80,6 +80,15 @@ func (cfg Config) Quota(ctx context.Context) (gemini, partner backend.QuotaWindo
 	cmd.WaitDelay = time.Second
 	data, e := cmd.Output()
 	if e != nil {
+		if ctx.Err() == nil && !Blocked(cfg.Home) {
+			status := exec.CommandContext(ctx, cfg.Binary, "login", "--status")
+			status.Dir, status.Env = cfg.Dir, cfg.env()
+			status.WaitDelay = time.Second
+			if err, ok := status.Run().(*exec.ExitError); ok && err.ExitCode() == 1 {
+				gemini.Notice = "로그인 확인 필요"
+				partner.Notice = gemini.Notice
+			}
+		}
 		return
 	}
 	return parseQuota(data, time.Now())

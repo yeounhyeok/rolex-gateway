@@ -136,11 +136,24 @@ python3 -B deploy/members.py
 python3 -B deploy/menus.py
 ```
 
-`poll.ok`에서 현재 ROLEX의 PID와 마지막 정상 처리 시각을 확인합니다. 기본 점검은 수신기만 확인합니다. `--cron`은 타이머 활성화와 최근 작업 상태를, `--history`는 개인·연구 그룹 원본과 검색 색인에 실제 레코드가 있는지 확인합니다. `accepted`는 접수, `confirmed=true`는 모델 처리 확인, `telegram delivery confirmed`는 Telegram 응답 확인입니다. 인증 거절과 중복 여부를 별도로 기록합니다. 채팅에서 `/status`로 현재 수신기와 설정 모델, 대기 건수를 확인합니다. 이 명령은 모델을 호출하지 않습니다.
+`poll.ok`에서 현재 ROLEX의 PID와 마지막 정상 처리 시각을 확인합니다. 기본 점검은 수신기만 확인합니다. `--cron`은 타이머 활성화와 최근 작업 상태를, `--history`는 개인·연구 그룹 원본과 검색 색인에 실제 레코드가 있는지 확인합니다. `accepted`는 접수, `confirmed=true`는 모델 처리 확인, `telegram delivery confirmed`는 Telegram 응답 확인입니다. 인증 거절과 중복 여부를 별도로 기록합니다. 운영자 개인 대화의 `/status`는 모델을 호출하지 않고 남은 한도를 조회합니다.
 
 `~/.rolex/research-team.json`에 등록된 Telegram ID만 공동연구 포럼에서 실행 권한을 갖습니다. 최초 등록 시에만 `deploy/members.py --enroll-current`가 현재 관리자 명단과 전체 인원, 사람과 봇 구성 및 신원을 확인한 뒤 파일을 새로 작성합니다. 인자 없이 실행하면 명단과 멤버십을 검증합니다. 이후 가입자는 자동 등록되지 않습니다. 설정 변경 시 서비스를 재시작하고 명령 메뉴는 `python3 -B deploy/menus.py --install`로 갱신합니다.
 
 운영 설정은 권한 0600인 `~/.rolex/telegram.json`과 `account-identities`에 있습니다. 전환 시점에 봇과 사용자 및 포럼을 검증해 등록했습니다. 봇 토큰과 허용 범위는 Telegram 설정에서 갱신합니다. Open WebUI 인증은 별도로 관리합니다. 비밀 파일을 저장소에 추가하지 않습니다.
+
+### 로그인과 자동 갱신
+
+서버 터미널에서 `~/rolex_login.sh status`로 현재 로그인을 확인합니다. 계정 선택 메뉴는 `~/rolex_login.sh`로 엽니다. 인증 코드와 승인 링크는 터미널과 브라우저에서만 사용하세요.
+
+| 직접 로그인 | 자동 처리 |
+|---|---|
+| `~/rolex_login.sh 1`, `2`, `both` | Claude 구독 두 개를 2분마다 확인합니다. 만료 4분 전부터 대화나 도구 실행 없이 Claude CLI의 자체 갱신을 시도합니다. 새 로그인은 등록된 이메일과 조직을 확인하고 기존 작업이 끝난 뒤 적용합니다. |
+| `~/rolex_login.sh codex` | Codex의 기존 ChatGPT 계정을 사용합니다. 인증 거절 시 앱 서버에 갱신을 요청하고 기존 계정과 대조합니다. |
+| `~/rolex_login.sh agy` | agy CLI가 로그인을 관리합니다. Codex와 agy는 30분마다 한도를 조회해 인증 상태를 점검합니다. |
+| Anthropic API | 구독과 별도의 고정 키를 사용합니다. 키 교체는 운영자가 관리합니다. |
+
+Claude 인증이 만료됐거나 검증에 실패한 계정은 배정에서 제외합니다. 모델이 인증 또는 한도 오류를 반환하면 해당 계정의 새 배정을 3분간 보류합니다. 일반 대화의 다음 메시지는 가능한 다른 계정으로 이어지고 번호 작업은 원래 계정을 유지합니다. 실패한 요청을 자동으로 다시 보내지 않습니다. `/status`의 한도 조회 대기는 사용 한도 소진과 구분합니다.
 
 ## ROLEX 예약 작업
 
