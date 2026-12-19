@@ -256,7 +256,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		}
 	case "/help", "/start":
 		state = "done"
-		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /restart 작업 후 ROLEX 재시작(대화 유지) · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
+		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /restart 작업 후 ROLEX 재시작(대화 유지) · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /status 프로바이더별 토큰 사용량과 작업 상태 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
 	case "/restart":
 		if in.Text != "" || in.FileID != "" || in.FromPicker {
 			return a, telegram.Denied

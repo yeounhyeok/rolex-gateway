@@ -69,6 +69,10 @@ func (s *Store) UsageFor(scope telegram.Scope, seq int64, slot string) (NativeUs
 	if seq <= 0 || slot == "" || s.db.QueryRow(`SELECT u.stats FROM usage u JOIN turn_account a USING(seq) JOIN inbox i USING(seq) WHERE i.seq=? AND i.scope=? AND i.state='done' AND a.slot=?`, seq, scope.Key(), slot).Scan(&stats) != nil {
 		return NativeUsage{}, ErrUnmetered
 	}
+	return verifiedUsage(slot, stats)
+}
+
+func verifiedUsage(slot, stats string) (NativeUsage, error) {
 	if slot == "codex" {
 		if v, ok := codexCounter([]byte(stats), "turn"); ok && v.Output > 0 && v.Input+v.Read > 0 {
 			return v, nil
@@ -79,4 +83,78 @@ func (s *Store) UsageFor(scope telegram.Scope, seq int64, slot string) (NativeUs
 		return NativeUsage{}, ErrUnmetered
 	}
 	return parseUsage(stats)
+}
+
+// Day counts include cache writes as fresh input. Week includes Day.
+type TokenUsage struct {
+	Fresh, Cached, Output, Week int64
+	Count, Missing, WeekMissing int
+}
+
+func (u TokenUsage) Day() int64 { return u.Fresh + u.Cached + u.Output }
+
+func (u *TokenUsage) Add(v TokenUsage) {
+	u.Fresh += v.Fresh
+	u.Cached += v.Cached
+	u.Output += v.Output
+	u.Count += v.Count
+	u.Week += v.Week
+	u.Missing += v.Missing
+	u.WeekMissing += v.WeekMissing
+}
+
+type TokenReport struct {
+	Slots         map[string]TokenUsage
+	Interrupted   int
+	PartialTokens int64
+}
+
+// Only the private operator status may request all scopes for this bot.
+// Use one snapshot and the same receipt-time windows as the offline report.
+// Bindings may have been reset or switched since the answer was delivered.
+func (s *Store) StatusUsage(scope telegram.Scope, all bool, now int64) (TokenReport, error) {
+	const day = 24 * 60 * 60
+	report := TokenReport{Slots: make(map[string]TokenUsage)}
+	rows, err := s.db.Query(`SELECT i.created,t.slot,coalesce(u.stats,''),CASE WHEN i.state!='done' THEN p.fresh+p.cached+p.generated ELSE 0 END
+ FROM inbox i JOIN turn_account t USING(seq)
+ LEFT JOIN outbox o USING(seq) LEFT JOIN usage u USING(seq) LEFT JOIN partial_usage p USING(seq)
+ WHERE i.created>=? AND i.created<=? AND i.bot=? AND (? OR i.scope=?)
+ AND ((i.state='done' AND o.state='sent') OR
+      (i.state IN ('redirected','cancelled') AND t.slot='codex' AND p.seq IS NOT NULL AND i.created>=?))`,
+		now-7*day, now, scope.Bot, all, scope.Key(), now-day)
+	if err != nil {
+		return TokenReport{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at, partial int64
+		var slot, stats string
+		if err = rows.Scan(&at, &slot, &stats, &partial); err != nil {
+			return TokenReport{}, err
+		}
+		if partial > 0 {
+			report.Interrupted++
+			report.PartialTokens += partial
+			continue
+		}
+		recent := at >= now-day
+		counts := report.Slots[slot]
+		v, e := verifiedUsage(slot, stats)
+		if e != nil {
+			counts.WeekMissing++
+			if recent {
+				counts.Missing++
+			}
+		} else {
+			counts.Week += v.Input + v.Write + v.Read + v.Output
+			if recent {
+				counts.Count++
+				counts.Fresh += v.Input + v.Write
+				counts.Cached += v.Read
+				counts.Output += v.Output
+			}
+		}
+		report.Slots[slot] = counts
+	}
+	return report, rows.Err()
 }

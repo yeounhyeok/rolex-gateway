@@ -171,7 +171,10 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 	}
 	if in.Command == "/status" {
 		in.Reply = label + " · Telegram 직접 수신"
-		if g.usageSummary != nil && g.history != nil && in.Scope.Sender == g.history.reader.Owner.Sender && in.Scope.Profile == "main" {
+		private := g.history != nil && in.Scope.Profile == "main" && in.Scope.Bot == g.history.reader.Owner.Bot &&
+			in.Scope.Sender == g.history.reader.Owner.Sender && (in.Scope == g.history.reader.Owner ||
+			in.Scope.Kind == "topic" && in.Scope.Access == "forum-owner")
+		if g.usageSummary != nil && private {
 			in.Reply += "\n" + g.usageSummary()
 			if counts, last, err := g.db.SubscriptionCounts(in.Scope, [2]string{claude.First, claude.Second}); err == nil && last != "" {
 				slot := 1
@@ -185,6 +188,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			total, focused := g.db.PlanCounts(in.Scope, active, m)
 			in.Reply += fmt.Sprintf("\n최근 30일 최적화 비교 %d건 · 집중 방식 %d건", total, focused)
 		}
+		in.Reply += g.tokenStatus(in.Scope, private)
 		return nil
 	}
 	if arg == "" {
