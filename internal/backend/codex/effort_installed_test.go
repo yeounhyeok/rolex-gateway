@@ -29,9 +29,9 @@ func TestInstalledReasoning(t *testing.T) {
 	defer stop()
 	windows := rpc.windows(c)
 	for _, m := range c.Models {
-		limit := compactLimit(windows[m])
+		limit := compactLimit(windows[m].usable)
 		t.Log(m, windows[m], limit)
-		if limit == 0 || limit != windows[m]*3/4 {
+		if limit == 0 || limit != windows[m].usable*3/4 || limit > 193536 {
 			t.Errorf("unverified compaction for %s", m)
 		}
 		if !slices.Contains(c.Efforts[m], "high") {

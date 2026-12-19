@@ -7,6 +7,7 @@ import (
 	"rolex/internal/backend/agy"
 	"rolex/internal/backend/claude"
 	"rolex/internal/telegram"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -15,10 +16,58 @@ const PickerPrefix = "rx:"
 const pageSize = 8
 
 var claudeChoices = []string{
-	"sonnet", "claude-sonnet-5-5",
-	"opus", "claude-opus-5-5",
-	"haiku", "claude-haiku-5-5",
-	"fable", "claude-fable-5-2",
+	"claude-sonnet-5-5", "claude-opus-5-5",
+	"claude-haiku-5-5", "claude-fable-5-2",
+}
+
+// Keep existing text shortcuts, but resolve new selections to the same
+// version as the corresponding button.
+func pinnedClaude(id string) string {
+	for _, m := range claudeChoices {
+		if strings.HasPrefix(m, "claude-"+id+"-") {
+			return m
+		}
+	}
+	return id
+}
+
+// One Gemini button per family. Keep the CLI ID on the persisted route
+// so jobs and resumes use the exact effort selected when they started.
+func menuModel(engine, id string) string {
+	if engine == agy.Name && strings.HasPrefix(id, "gemini-") {
+		base, _ := agy.SplitEffort(id)
+		return base
+	}
+	return id
+}
+
+func agyChoices(ids []string) []string {
+	var choices []string
+	for _, id := range ids {
+		base := menuModel(agy.Name, id)
+		if !slices.Contains(choices, base) {
+			choices = append(choices, base)
+		}
+	}
+	return choices
+}
+
+func agyLabel(id string) string {
+	switch id {
+	case "gemini-helium":
+		return "Gemini Helium"
+	case "gemini-4-hydrogen":
+		return "Gemini Hydrogen"
+	case "gemini-4-carbon":
+		return "Gemini Carbon"
+	case "gemini-4-neon":
+		return "Gemini Neon"
+	case "gemini-pro-orchestrator":
+		return "Orchestrator (Carbon)"
+	case "gemini-pro-orchestrator-neon":
+		return "Orchestrator (Neon)"
+	}
+	return id
 }
 
 func modelToken(m string) string { return fmt.Sprintf("m:%x", sha256.Sum256([]byte(m)))[:18] }
@@ -51,7 +100,7 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		return label
 	}
 	cancel := button("닫기", "x")
-	out.Text = "현재 " + engine + " · " + model + " · 추론 " + levelName(effort)
+	out.Text = "현재 " + engine + " · " + menuModel(engine, model) + " · 추론 " + levelName(effort)
 	if cmd == "/reasoning" {
 		if action != "home" {
 			return telegram.Menu{}, telegram.Denied
@@ -76,7 +125,7 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		if err != nil {
 			return out, err
 		}
-		out.Text += "\n내 기본값 " + b + " · " + m + " · 추론 " + levelName(f)
+		out.Text += "\n내 기본값 " + b + " · " + menuModel(b, m) + " · 추론 " + levelName(f)
 		if cmd == "/default" {
 			out.Text += "\n내 기본값 변경 · 현재 대화와 모델을 따로 고르지 않은 내 대화에 적용됩니다."
 		}
@@ -129,7 +178,7 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 	} else if family == "api" {
 		models = g.api.Models
 	} else if family == agy.Name {
-		models = g.agy.Models
+		models = agyChoices(g.agy.Models)
 	}
 	if (cmd != "/model" && cmd != "/default") || !ok || err != nil || family != "claude" && family != "codex" && family != "api" && family != agy.Name || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
 		return telegram.Menu{}, telegram.Denied
@@ -139,11 +188,11 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 	} else {
 		out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
 	}
+	if family == agy.Name {
+		out.Text += "\nGemini 추론 강도는 /reasoning 에서 변경합니다."
+	}
 	if family == "api" {
 		out.Text += "\nAnthropic API · 구독과 별도 과금"
-	}
-	if family == "claude" {
-		out.Text += "\n자동은 Claude 기본 버전을 따릅니다. 오른쪽 버튼으로 버전을 고정할 수 있습니다."
 	}
 	for i := page * pageSize; i < min(len(models), (page+1)*pageSize); i++ {
 		if i%2 == 0 {
@@ -154,9 +203,6 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		label := name
 		if family == "claude" {
 			label = claudeLabel(name)
-			if !strings.HasPrefix(name, "claude-") {
-				label += " 자동"
-			}
 		}
 		token := name
 		selected := name == model && engine == family
@@ -167,6 +213,8 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		}
 		if family == agy.Name {
 			token = "agy:" + name
+			label = agyLabel(name)
+			selected = engine == agy.Name && name == menuModel(engine, model)
 		}
 		out.Keys[j] = append(out.Keys[j], button(mark(label, selected), modelToken(token)))
 	}
@@ -248,7 +296,7 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 				in.Text = "api:" + v
 			}
 		}
-		for _, v := range g.agy.Models {
+		for _, v := range agyChoices(g.agy.Models) {
 			if modelToken("agy:"+v) == action {
 				in.Text = "agy:" + v
 			}

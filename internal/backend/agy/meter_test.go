@@ -31,7 +31,7 @@ func testLog(t *testing.T, data string) *Stream {
 }
 func TestMeterSumsOnlyCurrentCalls(t *testing.T) {
 	s := testLog(t, strings.Replace(inputStep, "request", "other", 1)+finalStep+inputStep+errorStep+toolStep+finalStep)
-	if !slices.Contains(s.Config.env(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=75%") {
+	if !slices.Contains(s.Config.env(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=193536") {
 		t.Fatal("missing model-specific override")
 	}
 	raw, last := s.measure(context.Background(), "request", "OK", counters{})

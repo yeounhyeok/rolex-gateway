@@ -23,7 +23,9 @@ type Stream interface {
 }
 
 const (
+	ContextCap     = 252 * 1024
 	CompactPercent = 75
+	CompactAt      = ContextCap * CompactPercent / 100
 	ToolMark       = "\uE000"
 	CompactStart   = "\uE001compact"
 	CompactEnd     = "\uE001ready"

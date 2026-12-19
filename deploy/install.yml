@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 02b9fc00fb7f67f0e9bc572b38ba3129c39607df2d1b5293b3de372a73063725
+    digest: 68941f1401377da29a5bef1b5aba40daf2703e122ba9afcc8e1181125c8c36ca
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -39,15 +39,18 @@
         mode: '0600'
     - name: Prepare ROLEX operations skill
       ansible.builtin.file:
-        path: /home/ubuntu/.rolex/skills/devops/rolex-ops
+        path: /home/ubuntu/.rolex/skills/devops/rolex-ops/references
         state: directory
         mode: '0700'
     - name: Install ROLEX live policy and deployment instructions
       ansible.builtin.copy:
-        src: "{{ repo }}/deploy/rolex_ops.md"
-        dest: /home/ubuntu/.rolex/skills/devops/rolex-ops/SKILL.md
+        src: "{{ repo }}/deploy/{{ item.src }}"
+        dest: "/home/ubuntu/.rolex/skills/devops/rolex-ops/{{ item.dest }}"
         directory_mode: '0700'
         mode: '0600'
+      loop:
+        - {src: rolex_ops.md, dest: SKILL.md}
+        - {src: rolex_ops_runtime.md, dest: references/runtime.md}
     - name: Verify offline speech recognition before replacing a running gateway
       ansible.builtin.command:
         argv: [/home/ubuntu/.local/share/rolex/stt/bin/python, -B, -c, "import faster_whisper, shutil; from faster_whisper.utils import download_model; assert shutil.which('ffmpeg') and download_model('small', local_files_only=True)"]

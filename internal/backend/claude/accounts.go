@@ -32,7 +32,10 @@ func (c Config) env() []string {
 		home = c.ownerHome
 		path = filepath.Join(home, ".local/bin") + ":" + path + ":/usr/local/sbin:/usr/sbin:/sbin"
 	}
+	// Claude Code 2.1.296 reserves 20,000 tokens before applying the percentage.
+	// The effectiveWindow in its compact diagnostics must equal ContextCap.
 	env := []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(c.Home, ".claude"), "PATH=" + path, "LANG=C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+		"CLAUDE_CODE_AUTO_COMPACT_WINDOW=" + strconv.Itoa(backend.ContextCap+20000),
 		"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=" + strconv.Itoa(backend.CompactPercent)}
 	if c.ownerHome != "" {
 		env = append(env, "BASH_MAX_OUTPUT_LENGTH=8000")

@@ -24,6 +24,22 @@ UPSTREAM = {'ollama-cloud': ('https://ollama.com/v1/chat/completions', 'OLLAMA_A
             'deepseek': ('https://api.deepseek.com/v1/chat/completions', 'DEEPSEEK_API_KEY')}
 
 
+def codex_limits(model):
+    raw, usable = rc.CONTEXT_CAP, rc.CONTEXT_CAP
+    try:
+        catalog = json.loads((rc.HOME/'.codex/models_cache.json').read_text())
+        row = next(item for item in catalog['models'] if item['slug'] == model)
+        pct = int(row['effective_context_window_percent'])
+        declared = int(row['context_window'])
+        if 0 < pct <= 100 and declared > 0:
+            raw = min(declared, (rc.CONTEXT_CAP * 100 + pct - 1) // pct)
+            usable = raw * pct // 100
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        pass
+    return ['-c', f'model_context_window={raw}', '-c', f'model_auto_compact_token_limit={usable * rc.COMPACT_PERCENT // 100}',
+            '-c', f'model_post_turn_compact_threshold_percent={rc.COMPACT_PERCENT}']
+
+
 def account_routes(routes,cache):
     # Never silently substitute a different model for a retired alias.
     try:
@@ -155,6 +171,7 @@ def generate(route, history, values):
         args=['codex','exec','--json','--ephemeral','--ignore-user-config','--ignore-rules',
               '--sandbox','read-only','--skip-git-repo-check','--model',model,'-c','web_search="disabled"',
               '-c','model_reasoning_effort="high"']
+        args.extend(codex_limits(model))
         for feature in ('apps','shell_tool','unified_exec','multi_agent_v2'):
             args.extend(['-c','features.'+feature+'=false'])
         yield from run_cli(args+['-'],prompt,environ,True)
@@ -162,7 +179,7 @@ def generate(route, history, values):
     direct=provider=='custom:anthropic-api'
     with (contextlib.nullcontext(ROOT/'accounts/anthropic-api') if direct else rc.account()) as base:
         environ.update(CLAUDE_CONFIG_DIR=str(base/'.claude'), DISABLE_AUTOUPDATER='1',
-                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1')
+                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', **rc.CLAUDE_COMPACT)
         if direct:
             environ['ANTHROPIC_API_KEY']=env.private(ROOT/'anthropic.key').decode().strip()
         args=[str(rc.HOME/'.local/bin/claude'),'-p','--model',model,'--no-session-persistence',

@@ -47,7 +47,8 @@ for line in sys.stdin:
   if k=="thread/start": assert "threadId" not in p and "lastTurnId" not in p
   assert p["config"]["model_reasoning_effort"]=="high"
   assert p["config"]["tool_output_token_limit"]==2400
-  assert p["config"]["model_auto_compact_token_limit"]==(193800 if k!="thread/resume" else 356250)
+  assert p["config"]["model_auto_compact_token_limit"]==193536
+  assert p["config"]["model_context_window"]==271630
   assert p["config"]["model_auto_compact_token_limit_scope"]=="total"
   assert p["config"]["model_post_turn_compact_threshold_percent"]==75
   r=dict(model=p["model"],cwd=os.getcwd(),thread={"id":tid},approvalPolicy="never",sandbox={"type":"dangerFullAccess"})
@@ -93,7 +94,7 @@ for line in sys.stdin:
 		var progress, completed []string
 		observed := backend.WithTextComplete(ctx, func(text string) { completed = append(completed, text) })
 		r, err := s.Send(observed, in, func(s string) { progress = append(progress, s) })
-		if in == "reroute" && r.ContextWindow != 333333 || in != "reroute" && r.ContextWindow != 258400 {
+		if in == "reroute" && r.ContextWindow != 333333 || in != "reroute" && r.ContextWindow != 258048 {
 			t.Fatalf("wrong effective window on %s: %d, %v", in, r.ContextWindow, err)
 		}
 		if !r.Compacted || strings.Join(progress, "") != backend.CompactStart+backend.CompactEnd+"not finalanswer" || strings.Join(completed, "|") != "not final|answer" {
@@ -154,9 +155,9 @@ for line in sys.stdin:
 
 func TestModelWindow(t *testing.T) {
 	for _, tt := range []struct{ base, max, percent, override, want int64 }{
-		{272000, 872000, 95, 0, 193800},
-		{500000, 872000, 95, 0, 356250},
-		{272000, 872000, 95, 1000000, 621300},
+		{272000, 872000, 95, 0, 193536},
+		{500000, 872000, 95, 0, 193536},
+		{272000, 872000, 95, 1000000, 193536},
 		{272000, 872000, 95, 128000, 91200},
 		{128000, 0, 100, 0, 96000},
 		{0, 0, 0, 0, 0},

@@ -55,28 +55,42 @@ func (cfg Config) env() []string {
 			env = append(env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+run+"/bus")
 		}
 	}
-	return append(env, fmt.Sprintf("AGY_CLI_AUTO_COMPACT_OVERRIDE=%d%%", backend.CompactPercent))
+	return append(env, fmt.Sprintf("AGY_CLI_AUTO_COMPACT_OVERRIDE=%d", backend.CompactAt))
 }
 
 // Identity names the local CLI login directory only. Credentials are never read,
 // so a different Google login behind the same HOME is not detected.
 func identity(home string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte("agy\x00"+home))) }
 
-// Probe lists the models the installed CLI offers. The list is cached for a day
-// so restarts do not contact Google.
+type modelCache struct {
+	At, BinaryMTime, BinarySize int64
+	Models                      []string
+}
+
+// A CLI update can expose new model IDs before the daily cache expires.
 func Probe(ctx context.Context, cfg Config, cache string) (Config, error) {
 	if !filepath.IsAbs(cfg.Binary) || !filepath.IsAbs(cfg.Home) || !filepath.IsAbs(cfg.Dir) || Blocked(cfg.Home) {
 		return Config{}, backend.ErrAccount
 	}
 	cfg.Identity = identity(cfg.Home)
+	info, err := os.Stat(cfg.Binary)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return Config{}, backend.ErrAccount
+	}
+	stamp := info.ModTime().UnixNano()
 	var models []string
 	if b, err := os.ReadFile(cache); err == nil {
-		var c struct {
-			At     int64
-			Models []string
-		}
-		if json.Unmarshal(b, &c) == nil && time.Since(time.Unix(c.At, 0)) < 24*time.Hour && len(c.Models) > 0 {
-			models = c.Models
+		var c modelCache
+		if json.Unmarshal(b, &c) == nil && c.BinaryMTime == stamp && c.BinarySize == info.Size() {
+			if age := time.Since(time.Unix(c.At, 0)); age >= 0 && age < 24*time.Hour {
+				models = c.Models
+				for _, m := range models {
+					if !modelPattern.MatchString(m) {
+						models = nil
+						break
+					}
+				}
+			}
 		}
 	}
 	if len(models) == 0 {
@@ -90,8 +104,12 @@ func Probe(ctx context.Context, cfg Config, cache string) (Config, error) {
 		if len(models) == 0 {
 			return Config{}, backend.ErrAccount
 		}
-		if b, err := json.Marshal(map[string]any{"At": time.Now().Unix(), "Models": models}); err == nil {
-			_ = os.WriteFile(cache, b, 0600)
+		if f, err := os.CreateTemp(filepath.Dir(cache), ".agy-models-*"); err == nil {
+			defer os.Remove(f.Name())
+			err = json.NewEncoder(f).Encode(modelCache{At: time.Now().Unix(), Models: models, BinaryMTime: stamp, BinarySize: info.Size()})
+			if closeErr := f.Close(); err == nil && closeErr == nil {
+				_ = os.Rename(f.Name(), cache)
+			}
 		}
 	}
 	cfg.Models, cfg.Default = models, models[0]

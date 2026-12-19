@@ -36,6 +36,7 @@ config=os.environ["CLAUDE_CONFIG_DIR"]
 if a[1]=="auth":
  print(json.dumps(dict(loggedIn=True,authMethod='claude.ai',apiProvider='firstParty',orgId=os.path.basename(home),email='fixture@example.invalid',configDirectory=config)))
  sys.exit(0)
+assert os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]=="278048"
 assert os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]=="75"
 assert config.startswith(home+"/test/accounts/") and os.getcwd()==os.path.dirname(config)+"/work"
 assert a[a.index('--permission-mode')+1]=="bypassPermissions"
@@ -75,7 +76,7 @@ for raw in sys.stdin:
   for _ in range(100):
    if os.path.exists(home+"/released"):break
    time.sleep(.03)
- print(json.dumps(dict(type="result",subtype="success",session_id=sid,result="native "+sid,is_error=False)),flush=True)
+ print(json.dumps(dict(type="result",subtype="success",session_id=sid,result="native "+sid,is_error=False,modelUsage={"claude-sonnet-5-5":{"contextWindow":1000000}})),flush=True)
 `), 0700))
 	root := filepath.Join(dir, "test")
 	for _, slot := range []string{claude.First, claude.Second} {
@@ -95,7 +96,7 @@ for raw in sys.stdin:
 	db, e := store.Open(filepath.Join(dir, "db"))
 	must(e)
 	defer db.Close()
-	g, e := gateway.NewOwnerAgent(db, func() telegram.Policy { return p }, liveProfile(dir, owner, topics, "fixture"), pair, "fake", nil)
+	g, e := gateway.NewOwnerAgent(db, func() telegram.Policy { return p }, liveProfile(dir, owner, topics, "fixture"), pair, "claude-sonnet-5-5", nil)
 	must(e)
 	defer g.Close()
 	must(g.AttachHistory(owner, dir, filepath.Join(dir, "manifest")))
@@ -164,6 +165,9 @@ for raw in sys.stdin:
 		must(g.Deliver(ctx, func(_ context.Context, d store.Delivery) (int64, error) {
 			if d.Scope.Chat != m.Chat.ID || d.Scope.Thread != m.Thread || d.Scope.Sender != m.From.ID {
 				t.Fatal("destination")
+			}
+			if !command && d.ContextWindow != 258048 {
+				t.Fatalf("delivery did not cap provider window: %d", d.ContextWindow)
 			}
 			body = d.Body
 			return 1000 + uid, nil

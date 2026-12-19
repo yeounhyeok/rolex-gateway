@@ -478,7 +478,10 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	t.LastUsage, t.Retained = result.LastUsage, result.Retained
 	if confirmed && g.routing {
 		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
-		t.ContextWindow = result.ContextWindow
+		t.ContextWindow = backend.ContextCap
+		if result.ContextWindow > 0 {
+			t.ContextWindow = min(t.ContextWindow, result.ContextWindow)
+		}
 	}
 	elapsed := time.Since(prepared).Milliseconds()
 	if confirmed && exportDir != "" {

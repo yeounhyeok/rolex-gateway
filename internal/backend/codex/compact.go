@@ -32,7 +32,20 @@ func (m modelWindow) usable(override int64) int64 {
 	return n * m.Effective / 100
 }
 
-func (c *client) windows(cfg Config) map[string]int64 {
+type windowPlan struct{ raw, usable int64 }
+
+// The CLI reserves a model-specific percentage. Cap usable tokens after
+// that reservation and preserve smaller provider or local windows.
+func (m modelWindow) plan(override int64) windowPlan {
+	n := m.usable(override)
+	if n <= backend.ContextCap {
+		return windowPlan{usable: n}
+	}
+	raw := (backend.ContextCap*100 + m.Effective - 1) / m.Effective
+	return windowPlan{raw: raw, usable: backend.ContextCap}
+}
+
+func (c *client) windows(cfg Config) map[string]windowPlan {
 	var settings struct {
 		Config struct {
 			Window int64 `json:"model_context_window"`
@@ -50,13 +63,13 @@ func (c *client) windows(cfg Config) map[string]int64 {
 	if json.NewDecoder(io.LimitReader(f, 16<<20)).Decode(&catalog) != nil {
 		return nil
 	}
-	windows := make(map[string]int64)
+	windows := make(map[string]windowPlan)
 	for _, m := range catalog.Models {
-		windows[m.Model] = m.usable(settings.Config.Window)
+		windows[m.Model] = m.plan(settings.Config.Window)
 	}
 	return windows
 }
 
 func compactLimit(usable int64) int64 {
-	return usable * backend.CompactPercent / 100
+	return min(usable, backend.ContextCap) * backend.CompactPercent / 100
 }

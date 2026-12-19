@@ -10,7 +10,7 @@ import (
 
 func TestCompactionPercentage(t *testing.T) {
 	for _, cfg := range []Config{{}, {ownerHome: t.TempDir()}, {apiKeyFile: "fixture"}} {
-		if !slices.Contains(cfg.env(), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75") {
+		if !slices.Contains(cfg.env(), "CLAUDE_CODE_AUTO_COMPACT_WINDOW=278048") || !slices.Contains(cfg.env(), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75") {
 			t.Fatal("compaction policy missing")
 		}
 	}

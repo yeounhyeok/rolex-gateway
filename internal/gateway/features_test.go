@@ -65,7 +65,7 @@ func TestReasoningDefaultsAndIsolation(t *testing.T) {
 	input(t, g, update(6, "/reasoning max"))
 	check(s, "gpt-fixture", "high")
 	input(t, g, update(7, "/model opus"))
-	check(s, "opus", "high")
+	check(s, "claude-opus-5-5", "high")
 	input(t, g, update(8, "/model default"))
 	check(s, "gpt-fixture", "high")
 }

@@ -123,15 +123,17 @@ func TestInlineSelection(t *testing.T) {
 	m.ID = 406
 	claudeMenu, e := g.Picker(d.Scope, d.Command, d.Seq, "claude:0")
 	must(t, e)
-	for i, label := range []string{"Sonnet 5.5", "Opus 5.5", "Haiku 5.5", "Fable 5.2"} {
-		if claudeMenu.Keys[i][1].Text != label {
+	for i, label := range []string{"Sonnet 5.5", "✓ Opus 5.5", "Haiku 5.5", "Fable 5.2"} {
+		if claudeMenu.Keys[i/2][i%2].Text != label {
 			t.Fatal(claudeMenu.Keys)
 		}
 	}
-	if claudeMenu.Keys[1][0].Text != "✓ Opus 자동" {
-		t.Fatal("alias lost")
+	if len(claudeMenu.Keys) != 3 || strings.Contains(claudeMenu.Text, "자동은") {
+		t.Fatal("floating aliases still visible")
 	}
-	click(14, claudeMenu.Keys[0][1])
+	q.Data = PickerPrefix + "13:" + modelToken("opus")
+	deny()
+	click(14, claudeMenu.Keys[0][0])
 	b, v, e = db.Route(d.Scope, "")
 	must(t, e)
 	if b != "claude" || v != "claude-sonnet-5-5" {

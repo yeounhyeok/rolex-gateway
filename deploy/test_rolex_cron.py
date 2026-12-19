@@ -23,6 +23,7 @@ class CronTest(unittest.TestCase):
             account.return_value.__enter__.return_value = Path('/fixture')
             rc.agent(dict(prompt='test'), '')
             self.assertEqual(execute.call_args.args[3]['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'], '75')
+            self.assertEqual(execute.call_args.args[3]['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '278048')
 
     def test_account_order(self):
         with tempfile.TemporaryDirectory() as d, patch.object(rc, 'ROOT', Path(d)):

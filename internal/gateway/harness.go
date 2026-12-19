@@ -231,6 +231,9 @@ func (g *Engine) ground(ctx context.Context, t *store.Turn, query string) {
 	size := 0
 	for _, hit := range result.Hits {
 		if hit.Kind == "스킬" {
+			if t.Skill == opsSkill && (hit.Name == opsSkill || strings.HasSuffix(hit.Name, "/"+opsSkill)) {
+				continue
+			}
 			if t.Skill == "" {
 				t.Skill = hit.Name
 			}

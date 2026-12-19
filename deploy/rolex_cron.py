@@ -92,6 +92,13 @@ def execute(argv, seconds, cwd, env, prompt=''):
     return result.stdout.strip()
 
 
+CONTEXT_CAP = 252 * 1024
+COMPACT_PERCENT = 75
+# Claude Code subtracts this buffer before applying the percentage.
+CLAUDE_COMPACT = dict(CLAUDE_CODE_AUTO_COMPACT_WINDOW=str(CONTEXT_CAP + 20_000),
+                      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=str(COMPACT_PERCENT))
+
+
 def environment():
     return dict(HOME=str(HOME), USER=HOME.name, PATH=PATH, LANG='C.UTF-8', TZ='Asia/Seoul',
                 XDG_RUNTIME_DIR=f'/run/user/{os.getuid()}')
@@ -141,7 +148,7 @@ def agent(job, observation):
         env = environment()
         env.update(CLAUDE_CONFIG_DIR=str(base / '.claude'), DISABLE_AUTOUPDATER='1',
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1',
-                   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE='75', BASH_MAX_OUTPUT_LENGTH='8000')
+                   BASH_MAX_OUTPUT_LENGTH='8000', **CLAUDE_COMPACT)
         args = [str(HOME / '.local/bin/claude'), '-p', '--model', job.get('model') or 'claude-sonnet-5-5',
                 '--effort', job.get('effort') or 'high',
                 '--max-turns', '35', '--no-session-persistence', '--strict-mcp-config',

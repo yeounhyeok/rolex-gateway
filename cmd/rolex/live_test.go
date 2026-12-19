@@ -28,13 +28,13 @@ func TestAnswerFooter(t *testing.T) {
 		d    store.Delivery
 		want string
 	}{
-		{store.Delivery{ModelLabel: "Codex · GPT-6.3-astra", Effort: "xhigh", ContextUsed: 129200, ContextWindow: 258400}, "Codex · GPT-6.3-astra · xhigh · 컨텍스트 50% (129.2k/258.4k)"},
-		{store.Delivery{ModelLabel: "Antigravity · gemini-4-hydrogen-high", Effort: "high", ContextUsed: 786432, ContextWindow: 1048576}, "Antigravity · gemini-4-hydrogen · high · 컨텍스트 75% (786.4k/1.05M)"},
-		{store.Delivery{ModelLabel: "Claude Sonnet 5.5", Effort: "max", ContextUsed: 5679, ContextWindow: 1000000}, "Claude Sonnet 5.5 · max · 컨텍스트 0.6% (5.7k/1M)"},
-		{store.Delivery{ModelLabel: "Anthropic API · Opus 5.5", Effort: "medium", ContextUsed: 24, ContextWindow: 1000000}, "Anthropic API · Opus 5.5 · medium · 컨텍스트 <0.1% (24/1M)"},
+		{store.Delivery{ModelLabel: "Codex · GPT-6.3-astra", Effort: "xhigh", ContextUsed: 129024, ContextWindow: 258048}, "Codex · GPT-6.3-astra · xhigh · 컨텍스트 50% (126k/252k)"},
+		{store.Delivery{ModelLabel: "Antigravity · gemini-4-hydrogen-high", Effort: "high", ContextUsed: 193536, ContextWindow: 258048}, "Antigravity · gemini-4-hydrogen · high · 컨텍스트 75% (189k/252k)"},
+		{store.Delivery{ModelLabel: "Claude Sonnet 5.5", Effort: "max", ContextUsed: 5679, ContextWindow: 258048}, "Claude Sonnet 5.5 · max · 컨텍스트 2.2% (5.5k/252k)"},
+		{store.Delivery{ModelLabel: "Anthropic API · Opus 5.5", Effort: "medium", ContextUsed: 24, ContextWindow: 258048}, "Anthropic API · Opus 5.5 · medium · 컨텍스트 <0.1% (24/252k)"},
 		{store.Delivery{ModelLabel: "Claude Sonnet", Effort: "low", ContextUsed: 894}, "Claude Sonnet · low · 컨텍스트 894"},
-		{store.Delivery{ModelLabel: "Claude Sonnet", ContextWindow: 1000000}, "Claude Sonnet · 자동 · 컨텍스트 —"},
-		{store.Delivery{Effort: "high", ContextWindow: 1000000}, ""},
+		{store.Delivery{ModelLabel: "Claude Sonnet", ContextWindow: 258048}, "Claude Sonnet · 자동 · 컨텍스트 —"},
+		{store.Delivery{Effort: "high", ContextWindow: 258048}, ""},
 	} {
 		got := answerFooter(tc.d)
 		if got != tc.want {

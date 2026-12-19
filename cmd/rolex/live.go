@@ -56,13 +56,13 @@ func header(tools []string) string {
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
 
 func tokenSize(n int64) string {
-	if n < 1000 {
+	if n < 1024 {
 		return fmt.Sprint(n)
 	}
-	if n >= 1_000_000 {
-		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/1_000_000), "0"), ".") + "M"
+	if n >= 1<<20 {
+		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/(1<<20)), "0"), ".") + "M"
 	}
-	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1000), ".0") + "k"
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1024), ".0") + "k"
 }
 
 func answerFooter(d store.Delivery) string {

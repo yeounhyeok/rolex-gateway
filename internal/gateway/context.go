@@ -3,6 +3,7 @@ package gateway
 import (
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"rolex/internal/backend/claude"
 	"rolex/internal/continuity"
 	"rolex/internal/store"
@@ -10,6 +11,24 @@ import (
 	"strconv"
 	"strings"
 )
+
+const opsSkill = "devops/rolex-ops"
+
+var opsTarget = regexp.MustCompile(`(?i)\brolex\b|롤렉스|로렉스|하네스|게이트웨이`)
+var opsAction = regexp.MustCompile(`(?i)수정|고쳐|고치|추가|교체|최적화|배포|재시작|리스타트|장애|진단|점검|롤백|업데이트|변경|반영|\b(fix|deploy|restart|rollback|update)\b`)
+
+func opsRequest(t *store.Turn) bool {
+	switch t.Command {
+	case "", "/job", "/continue":
+	default:
+		return false
+	}
+	q := t.Text
+	if t.Followup {
+		_, q, _ = strings.Cut(q, "\n인계 내용 · ")
+	}
+	return opsTarget.MatchString(q) && opsAction.MatchString(q)
+}
 
 // Snapshot config is immutable. Rotate access scope when changing profile trust.
 func NewProfiled(db *store.Store, p func() telegram.Policy, resolve func(telegram.Scope) (claude.Config, bool), profile continuity.Profile) *Engine {
@@ -74,6 +93,14 @@ func (g *Engine) attach(profile continuity.Profile) {
 			items, e = profile.Memory(t.Scope, t.Text)
 			if e != nil {
 				return e
+			}
+		}
+		// Use the same scope checks and per-session digest as /skill. A missing
+		// optional guide must not prevent a request to repair the installation.
+		if g.yolo && g.routing && active.SkillHome != "" && active.Skills[opsSkill] && opsRequest(t) {
+			if item, _, err := active.SkillContext(t.Scope, opsSkill+"\n"+t.Text); err == nil {
+				items = append(items, item)
+				t.Skill = opsSkill
 			}
 		}
 		var b strings.Builder

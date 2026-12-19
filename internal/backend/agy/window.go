@@ -2,7 +2,7 @@ package agy
 
 import "strings"
 
-// The stream-json result in agy 1.6.0 omits the capacity. These exact IDs
+// The stream-json result in agy 1.6.x omits the capacity. These exact IDs
 // were checked via statusLine.context_window.context_window_size on 2026-12-19.
 // This is the raw window, before AGY_CLI_AUTO_COMPACT_OVERRIDE is applied.
 // Leave new model IDs unmetered until the CLI reports a verified capacity.
@@ -11,6 +11,7 @@ func contextWindow(id string) int64 {
 	case "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
 		"gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
 		"gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
+		"gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh",
 		"gemini-pro-orchestrator", "gemini-pro-orchestrator-neon":
 		return 1048576
 	case "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",

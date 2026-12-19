@@ -55,8 +55,8 @@ func contextCheck(home, persona string) error {
 	if e != nil {
 		return e
 	}
-	const name = "devops/hermes-telegram-notification-ops"
-	const arg = name + "::Offline route handover\ncheck"
+	const name = "devops/rolex-ops"
+	const arg = name + "::운영 반영\ncheck"
 	profile := continuity.Profile{Owner: dm.Scope, Persona: prompt, Home: home, Groups: map[telegram.Scope]string{shared.Scope: "public"}, Skills: map[string]bool{name: true}}
 	selected, _, e := profile.Skill(dm.Scope, arg)
 	if e != nil {
@@ -93,7 +93,7 @@ func contextCheck(home, persona string) error {
 			return e
 		}
 	}
-	if len(sizes) != 5 || sizes[0] <= 3 || sizes[1] != 3 || sizes[2] != 3 || sizes[3] < chars(selected.Body) || sizes[4] >= sizes[3] || sizes[4] != chars("[reuse "+selected.Name+"]\ncheck") || !strings.HasSuffix(selected.Name, "handover") {
+	if len(sizes) != 5 || sizes[0] <= 3 || sizes[1] != 3 || sizes[2] != 3 || sizes[3] < chars(selected.Body) || sizes[4] >= sizes[3] || sizes[4] != chars("[reuse "+selected.Name+"]\ncheck") || !strings.HasSuffix(selected.Name, "::운영 반영") {
 		return errors.New("unexpected wire size")
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"mode": "offline-count-only", "persona_chars": count, "memory_user_messages": sizes[:2], "group_user_message": sizes[2], "skill_section_chars": chars(selected.Body), "skill_user_messages": sizes[3:]})

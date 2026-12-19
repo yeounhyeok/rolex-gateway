@@ -250,3 +250,76 @@ func TestAgyReasoningMatchesAvailableVariant(t *testing.T) {
 		t.Fatal(m, e, err)
 	}
 }
+
+func TestHeliumFirstPageAndDefault(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	g.yolo = true
+	g.model = "claude-sonnet-5-5"
+	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
+	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{}))
+	ids := []string{"gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-xhigh", "gemini-4-neon-low", "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low", "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-medium", "gemini-helium-low"}
+	must(t, g.EnableAgy(agy.Config{Default: ids[1], Identity: "test", Models: ids}))
+	input(t, g, update(1, "/model"))
+	d := deliver(t, g, 401)
+	menu, e := g.Picker(d.Scope, "/model", d.Seq, "d:agy:0")
+	must(t, e)
+	if len(menu.Keys) != 3 || menu.Keys[1][0].Text != "Gemini Helium" || !strings.HasSuffix(menu.Keys[1][0].Data, modelToken("agy:gemini-helium")) {
+		t.Fatal(menu.Keys)
+	}
+	for _, row := range menu.Keys {
+		for _, b := range row {
+			if strings.Contains(b.Text, "high") || strings.Contains(b.Text, "medium") || strings.Contains(b.Text, "low") {
+				t.Fatal(b)
+			}
+		}
+	}
+	if ids[0] != "gemini-4-neon-high" {
+		t.Fatal("mutated CLI catalog")
+	}
+	m := *update(1, "").Message
+	m.ID = 401
+	m.From = telegram.User{ID: 11, Bot: true}
+	_, _, e = g.Click(context.Background(), 2, &telegram.Callback{ID: "test", Message: &m, From: telegram.User{ID: 42}, Data: menu.Keys[1][0].Data})
+	must(t, e)
+	if b, m, effort, e := g.selection(d.Scope, true); e != nil || b != "agy" || m != "gemini-helium-high" || effort != "high" {
+		t.Fatal(b, m, effort, e)
+	}
+	input(t, g, update(3, "/reasoning xhigh"))
+	d = deliver(t, g, 403)
+	if _, m, e, err := g.selection(d.Scope, false); err != nil || m != "gemini-helium-xhigh" || e != "xhigh" {
+		t.Fatal(m, e, err)
+	}
+	if strings.Contains(d.Body, "-xhigh") || !strings.Contains(d.Body, "추론 xhigh") {
+		t.Fatal(d.Body)
+	}
+	input(t, g, update(4, "/model gemini-helium"))
+	d = deliver(t, g, 404)
+	if _, m, e, err := g.selection(d.Scope, false); err != nil || m != "gemini-helium-xhigh" || e != "xhigh" {
+		t.Fatal(m, e, err)
+	}
+	input(t, g, update(5, "/model agy:gemini-4-carbon"))
+	d = deliver(t, g, 405)
+	if _, m, e, err := g.selection(d.Scope, false); err != nil || m != "gemini-4-carbon-high" || e != "high" {
+		t.Fatal(m, e, err)
+	}
+	input(t, g, update(6, "/model gemini-helium"))
+	deliver(t, g, 406)
+	input(t, g, update(7, "/reasoning"))
+	d = deliver(t, g, 407)
+	menu, e = g.Picker(d.Scope, d.Command, d.Seq, "home")
+	must(t, e)
+	if len(menu.Keys) != 3 || len(menu.Keys[0]) != 3 || len(menu.Keys[1]) != 1 ||
+		menu.Keys[0][0].Text != "low" || menu.Keys[0][1].Text != "medium" ||
+		menu.Keys[0][2].Text != "✓ high" || menu.Keys[1][0].Text != "xhigh" {
+		t.Fatal(menu.Keys)
+	}
+	m.ID = 407
+	_, reply, e := g.Click(context.Background(), 8, &telegram.Callback{ID: "effort", Message: &m, From: telegram.User{ID: 42}, Data: menu.Keys[0][1].Data})
+	must(t, e)
+	if _, name, level, err := g.selection(d.Scope, false); err != nil || name != "gemini-helium-medium" || level != "medium" || strings.Contains(reply.Text, "-medium") {
+		t.Fatal(name, level, reply.Text, err)
+	}
+}

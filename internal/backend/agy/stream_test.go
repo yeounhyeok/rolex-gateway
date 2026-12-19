@@ -212,3 +212,37 @@ func TestParseModels(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestCatalogTracksInstalledCLI(t *testing.T) {
+	cfg := setup(t, "ok")
+	cache := filepath.Join(cfg.Home, "cache")
+	write := func(values string) {
+		t.Helper()
+		data := "#!/bin/sh\necho call >> \"$HOME/count\"\nprintf '" + values + "'\n"
+		if e := os.WriteFile(cfg.Binary, []byte(data), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	check := func(id string, calls int) {
+		t.Helper()
+		c, e := Probe(context.Background(), cfg, cache)
+		b, _ := os.ReadFile(filepath.Join(cfg.Home, "count"))
+		if e != nil || len(c.Models) != 1 || c.Models[0] != id || strings.Count(string(b), "call") != calls {
+			t.Fatalf("%v %v %s", e, c.Models, b)
+		}
+	}
+	write("gemini-4-hydrogen-high\\tHydrogen\\n")
+	check("gemini-4-hydrogen-high", 1)
+	check("gemini-4-hydrogen-high", 1)
+	write("gemini-helium-high\\tHelium\\n")
+	check("gemini-helium-high", 2)
+	check("gemini-helium-high", 2)
+	for _, effort := range []string{"low", "medium", "high", "xhigh"} {
+		if contextWindow("gemini-helium-"+effort) != 1048576 {
+			t.Fatal(effort)
+		}
+	}
+	if contextWindow("gemini-helium-unknown") != 0 {
+		t.Fatal("assumed unknown capacity")
+	}
+}

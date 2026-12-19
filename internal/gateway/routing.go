@@ -95,6 +95,21 @@ func (g *Engine) selection(s telegram.Scope, def bool) (engine, model, effort st
 	}
 	return v.Backend, v.Model, g.effectiveEffort(v.Backend, v.Model, v.Effort), e
 }
+func (g *Engine) agySelection(id, active, current string) string {
+	if !strings.HasPrefix(id, "gemini-") || !slices.Contains(agyChoices(g.agy.Models), id) {
+		return id
+	}
+	if active == agy.Name && menuModel(active, current) == id && slices.Contains(g.agy.Models, current) {
+		return current
+	}
+	for _, level := range []string{"high", "medium", "low", "xhigh", "max", "none"} {
+		if slices.Contains(g.agy.Models, id+"-"+level) {
+			return id + "-" + level
+		}
+	}
+	return id
+}
+
 func (g *Engine) routeReply(in *telegram.Input) error {
 	active, m, effort, e := g.selection(in.Scope, false)
 	if e != nil {
@@ -104,7 +119,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		active, m = "claude", g.Model()
 	}
 	arg := strings.ToLower(strings.TrimSpace(in.Text))
-	label := "ROLEX · " + active + " · " + m + " · 추론 " + levelName(effort)
+	label := "ROLEX · " + active + " · " + menuModel(active, m) + " · 추론 " + levelName(effort)
 	if in.Command == "/reasoning" {
 		levels := g.levels(active, m)
 		if arg == "" {
@@ -129,7 +144,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			}
 		}
 		in.Backend, in.Model, in.Effort = active, m, arg
-		in.Reply = active + " · " + m + " · 추론 " + levelName(arg) + " 설정을 다음 요청부터 적용합니다."
+		in.Reply = active + " · " + menuModel(active, m) + " · 추론 " + levelName(arg) + " 설정을 다음 요청부터 적용합니다."
 		return nil
 	}
 	if in.Command == "/model" && arg == "default" {
@@ -138,7 +153,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			return err
 		}
 		in.Backend, in.Model, in.Effort, in.Inherit = b, mod, ef, true
-		in.Reply = "내 기본 설정을 따릅니다. " + b + " · " + mod + " · 추론 " + levelName(ef)
+		in.Reply = "내 기본 설정을 따릅니다. " + b + " · " + menuModel(b, mod) + " · 추론 " + levelName(ef)
 		return nil
 	}
 	save := in.Command == "/default"
@@ -201,15 +216,15 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			return nil
 		}
 		in.Backend, in.Model = claude.APIName, selected
-	} else if arg == agy.Name || strings.HasPrefix(arg, "agy:") && (save || in.Command == "/model") {
+	} else if arg == agy.Name || (strings.HasPrefix(arg, "agy:") || strings.HasPrefix(arg, "gemini-")) && (save || in.Command == "/model") {
 		_, selected, err := g.db.Route(in.Scope, agy.Name)
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(arg, "agy:") {
-			selected = strings.TrimPrefix(arg, "agy:")
+		if arg != agy.Name {
+			selected = g.agySelection(strings.TrimPrefix(arg, "agy:"), active, m)
 		} else if selected == "" {
-			selected = g.agy.Default
+			selected = g.agySelection(menuModel(agy.Name, g.agy.Default), active, m)
 		}
 		if !slices.Contains(g.agy.Models, selected) {
 			in.Reply = "Antigravity 연결 또는 모델을 확인해 주세요. 기존 설정을 유지합니다."
@@ -229,7 +244,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			in.Model = g.codex.Default
 		}
 	} else if (save || in.Command == "/model") && ValidModel(arg) {
-		in.Backend, in.Model = "claude", arg
+		in.Backend, in.Model = "claude", pinnedClaude(arg)
 	} else if (save || in.Command == "/model") && slices.Contains(g.codex.Models, arg) {
 		in.Backend, in.Model = "codex", arg
 	} else {
@@ -247,7 +262,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		if active == in.Backend && m == in.Model {
 			in.Effort = effort
 		}
-		in.Reply = "내 기본 설정으로 저장했습니다. " + in.Backend + " · " + in.Model + " · 추론 " + levelName(in.Effort) + "\n이 대화와 별도 선택이 없는 내 대화에 적용됩니다."
+		in.Reply = "내 기본 설정으로 저장했습니다. " + in.Backend + " · " + menuModel(in.Backend, in.Model) + " · 추론 " + levelName(in.Effort) + "\n이 대화와 별도 선택이 없는 내 대화에 적용됩니다."
 		if in.Backend == claude.APIName {
 			in.Reply += "\nAnthropic API 별도 과금"
 		}
@@ -258,7 +273,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		in.Reply = label + " 사용 중입니다."
 		return nil
 	}
-	in.Reply = "이 대화의 다음 요청부터 " + in.Backend + " · " + in.Model + "을 사용합니다. 진행 중인 작업은 그대로 이어집니다."
+	in.Reply = "이 대화의 다음 요청부터 " + in.Backend + " · " + menuModel(in.Backend, in.Model) + " · 추론 " + levelName(in.Effort) + "을 사용합니다. 진행 중인 작업은 그대로 이어집니다."
 	if in.Backend == claude.APIName {
 		in.Reply += "\nAnthropic API 사용량은 구독과 별도 과금됩니다."
 	}

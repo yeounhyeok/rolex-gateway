@@ -192,7 +192,7 @@ type Stream struct {
 	Prefix                        func(key string) (thread, turn string)
 	prefixKey                     string
 	forked                        bool
-	windows                       map[string]int64
+	windows                       map[string]windowPlan
 	c                             *client
 	path                          string
 }
@@ -228,13 +228,17 @@ func (s *Stream) open(ctx context.Context) error {
 		"model_auto_compact_token_limit_scope":      "total",
 		"model_post_turn_compact_threshold_percent": backend.CompactPercent,
 	}
-	// Keep the native turn-end percentage even if a new CLI has no cached
-	// metadata yet. Never impose a guessed absolute limit on an unknown model.
+	// Keep native turn-end compaction even when catalog metadata is missing.
 	s.windows = c.windows(s.Config)
-	if limit := compactLimit(s.windows[s.Model]); limit > 0 {
+	w := s.windows[s.Model]
+	if w.raw > 0 {
+		cfg["model_context_window"] = w.raw
+	}
+	if limit := compactLimit(w.usable); limit > 0 {
 		cfg["model_auto_compact_token_limit"] = limit
 	} else {
-		fmt.Fprintln(os.Stderr, "codex: context size unavailable, using native in-turn limit for", s.Model)
+		cfg["model_auto_compact_token_limit"] = backend.CompactAt
+		cfg["model_context_window"] = backend.ContextCap
 	}
 	levels := s.Config.Efforts[s.Model]
 	if s.Effort != "" {
@@ -410,7 +414,7 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 			if json.Unmarshal(result.Usage, &meter) == nil && meter.ModelContextWindow > 0 {
 				result.ContextWindow = meter.ModelContextWindow
 			} else {
-				result.ContextWindow = s.windows[model]
+				result.ContextWindow = s.windows[model].usable
 			}
 			if compacted {
 				result.Retained = s.retained(start.Turn.ID)

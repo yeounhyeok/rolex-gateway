@@ -95,3 +95,35 @@ func TestContinuityIsolationAndReload(t *testing.T) {
 		t.Fatal("new session missing skill")
 	}
 }
+
+func TestScopedOpsSkill(t *testing.T) {
+	h := t.TempDir()
+	p := policy()
+	in, err := p.Admit(update(1, "롤렉스 컨텍스트 설정 고쳐줘"))
+	must(t, err)
+	prof := continuity.Profile{SkillHome: h, Groups: map[telegram.Scope]string{in.Scope: "forum"}, Skills: map[string]bool{opsSkill: true}}
+	path := filepath.Join(h, "skills", opsSkill, "SKILL.md")
+	must(t, os.MkdirAll(filepath.Dir(path), 0700))
+	must(t, os.WriteFile(path, []byte("approved procedure"), 0600))
+	g := New(fresh(t, filepath.Join(h, "db")), policy, nil)
+	defer g.Close()
+	g.yolo, g.routing = true, true
+	g.attach(prof)
+	verify := func(q string, follow, want bool) {
+		t.Helper()
+		var v store.Turn
+		v.Text, v.Followup, v.Scope = q, follow, in.Scope
+		must(t, g.prepare(&v))
+		if (v.Skill == opsSkill) != want || strings.Contains(v.Text, "approved procedure") != want || !strings.HasSuffix(v.Text, q) {
+			t.Errorf("unexpected ops skill for %q: %q", q, v.Text)
+		}
+	}
+	verify("롤렉스 컨텍스트 설정 고쳐줘", false, true)
+	verify("ROLEX에 Gemini 모델 추가", false, true)
+	verify("@hermes_rolex_bot 앱 재시작", false, false)
+	verify("롤렉스 지금 몇 시야", false, false)
+	verify("[ROLEX 백그라운드 #88 종료 코드 0]\n인계 내용 · 앱 배포", true, false)
+	verify("[ROLEX 백그라운드 #89 종료 코드 0]\n인계 내용 · ROLEX 배포 검증", true, true)
+	delete(prof.Skills, opsSkill)
+	verify("ROLEX 배포", false, false)
+}
