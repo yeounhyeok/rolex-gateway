@@ -11,6 +11,21 @@ type Background struct {
 	Cancelled, Finished bool
 }
 
+// The live preview is not a second receipt. Link a running turn to the
+// newest command it started, even if that turn is still inside a tool.
+func (s *Store) ActiveChild(parent int64) (int64, bool) {
+	var id int64
+	var exited bool
+	err := s.db.QueryRow(`SELECT b.seq,b.result IS NOT NULL FROM background b
+ JOIN inbox j ON j.seq=b.seq JOIN inbox p ON p.seq=b.parent AND p.scope=j.scope
+ WHERE b.parent=? AND b.closed IS NULL AND j.state='background' AND p.state='running'
+ ORDER BY (b.result IS NULL) DESC,b.seq DESC LIMIT 1`, parent).Scan(&id, &exited)
+	if err != nil {
+		return 0, false
+	}
+	return id, exited
+}
+
 // Only the gateway may enqueue a follow-up. The runner only records exit status.
 func (s *Store) BackgroundTasks() ([]Background, error) {
 	rows, err := s.db.Query(`SELECT b.seq,b.token,unixepoch()-i.created,i.state='cancelled',b.result IS NOT NULL
@@ -76,7 +91,7 @@ func (s *Store) CloseBackground(task Background) error {
 				return err
 			}
 		} else {
-			instruction := "결과를 검증한 뒤 아래 후속 작업만 진행하세요. 완료된 명령을 반복하지 마세요."
+			instruction := "종료 코드만으로 성공을 단정하지 마세요. 로그의 오류와 예상 산출물을 검증한 뒤 아래 후속 작업만 진행하세요. 다른 요청이 이미 처리 중이면 현재 상태만 보고하고 종료하세요. 완료된 명령을 반복하지 마세요."
 			if result.Int64 != 0 {
 				instruction = "실패 원인과 실행 상태·산출물을 확인하고 기존 요청 범위에서 원인을 수정한 뒤 미완료 단계부터 자동 재시도하세요. 성공을 검증한 뒤 남은 후속 처리를 계속하세요. 중단 요청, 중복 실행 위험, 추가 권한·비용이 있으면 재실행하지 마세요. 같은 오류를 수정 없이 반복하지 마세요."
 			}

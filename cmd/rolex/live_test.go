@@ -48,6 +48,11 @@ func TestAnswerFooter(t *testing.T) {
 }
 
 func TestLiveRender(t *testing.T) {
+	now := time.Now()
+	wait := liveProgress(gateway.LiveView{Started: now, ToolCount: 1, Tools: []string{"🔧 Bash"}}, now)
+	if strings.Contains(wait, placeholder) || !strings.Contains(wait, "도구 호출 후 응답 대기") {
+		t.Fatal(wait)
+	}
 	tools := []string{"🔧 Bash: hostname"}
 	if got := renderLive(tools, ""); got != "🔧 Bash: hostname\n\n"+placeholder {
 		t.Fatalf("placeholder %q", got)

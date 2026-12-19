@@ -178,7 +178,16 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 			return store.Action{}, telegram.Denied
 		}
 	}
-	a, e := g.db.Accept(in)
+	// The store only asks for counters of rows in this exact scope.
+	// Intake holds g.mu, so don't call LiveFor or block on a worker.
+	a, e := g.db.AcceptWithActivity(in, func(seq int64) (int, time.Time, time.Time) {
+		if l := g.live[seq]; l != nil && l.Scope == in.Scope {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.toolCount, l.lastTool, l.Started
+		}
+		return 0, time.Time{}, time.Time{}
+	})
 	if e == nil && a.Stop {
 		if old, ok := g.active[lane{in.Scope, a.Job}]; ok && old.seq < a.Seq {
 			if in.Interrupt && g.live[old.seq] != nil {
@@ -361,7 +370,14 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 			if g.live != nil && (h != "" || interrupted != "") {
 				fmt.Fprintf(os.Stderr, "seq=%d handoff_chars=%d interrupted_chars=%d\n", t.Seq, len([]rune(h)), len([]rune(interrupted)))
 			}
-			t.Text = h + interrupted + t.Text
+			work, err := g.db.BackgroundContext(&t)
+			if err != nil {
+				return g.db.Reject(t)
+			}
+			if work != "" {
+				fmt.Fprintf(os.Stderr, "seq=%d work_context_chars=%d\n", t.Seq, len([]rune(work)))
+			}
+			t.Text = h + interrupted + work + t.Text
 		}
 		// agy has a fixed tool set. A per-request search hint does not
 		// require tearing down the CLI and losing its warm conversation.

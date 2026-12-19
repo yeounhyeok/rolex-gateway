@@ -7,6 +7,10 @@ Usage: background.py REQUEST 'handoff' [options] -- executable [args...]
   --interval S             Seconds between calls. Required (>0) for --until.
   --notify                 On success send just a fixed receipt, no model.
                            Failures and exhausted checks still need judgment.
+  --title TEXT             Short public status label, e.g. 'GPU 재측정'.
+                           Do not include private instructions or file names.
+  --eta-seconds N          Estimated command duration from measured work.
+                           Omit when the timing is unknown.
 Each call gets ROLEX_STEP (1-based), ROLEX_STEPS and ROLEX_JOB. Use --steps
 only for intended repeats, never to retry a side effect. Combine known stages
 in a script. Use --until only for read-only probes. No waiting model calls.
@@ -25,6 +29,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -56,15 +61,30 @@ def reserve(root, parent, after, args, policy=None):
         if old:
             raise SystemExit(f'Already registered #{old[0]}. Check /jobs. Do not relaunch.')
         bot, scope, src, anchor = source
+        # A second turn in the same chat may be looking at the same command.
+        # BEGIN IMMEDIATE makes this check and registration indivisible.
+        meta = db.execute("SELECT 1 FROM sqlite_master WHERE name='background_meta'").fetchone()
+        signature = hashlib.sha256(spec.encode()).hexdigest()
+        if meta:
+            active = db.execute("""SELECT i.seq FROM background_meta m JOIN inbox i USING(seq)
+                JOIN background b USING(seq) WHERE m.signature=? AND i.scope=? AND b.closed IS NULL
+                AND i.state='background' LIMIT 1""", (signature, scope)).fetchone()
+            if active:
+                raise SystemExit(f'Already registered #{active[0]}. Report this job and finish. Do not relaunch.')
         seq = db.execute('SELECT max(seq)+1 FROM inbox').fetchone()[0]
         db.execute("""INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
              VALUES(?,?,?,?,?,'/job',?,?,'background')""",
                    (seq, bot, -seq, scope, seq, after, src))
         db.execute('INSERT INTO background(seq,parent,anchor,token) VALUES(?,?,?,?)',
                    (seq, parent, anchor, token))
+        if meta:
+            title = policy[4] if policy and len(policy)>4 else ''
+            estimate = policy[5] if policy and len(policy)>5 else 0
+            db.execute('INSERT INTO background_meta(seq,signature,title,estimate) VALUES(?,?,?,?)',
+                       (seq, signature, title, estimate))
         if policy:
             db.execute('INSERT INTO background_policy(seq,mode,attempts,delay,notify) VALUES(?,?,?,?,?)',
-                       (seq, *policy))
+                       (seq, *policy[:4]))
         work = root/'background'/str(seq)
         work.mkdir(mode=0o700, parents=True)
         with (work/'command.json').open('x') as f:
@@ -84,8 +104,9 @@ def launch(root, parent, after, args, policy=None):
     except (OSError, subprocess.SubprocessError):
         # A timeout may race a successful launch. Only the gateway reconciles it.
         raise SystemExit(f'Launch unconfirmed #{seq}. Check /jobs. Do not relaunch.')
-    finish = '성공 시 완료 알림' if policy and policy[-1] else '종료 후 자동 후속 처리'
+    finish = '성공 시 완료 알림' if policy and policy[3] else '종료 후 자동 후속 처리'
     print(f'#{seq} · 백그라운드 등록 · /stop {seq} · {finish}')
+    print('지금 작업 번호와 현재 상태를 답하고 턴을 종료하세요. sleep·반복 조회·재등록 없이 ROLEX가 후속 처리를 맡습니다.')
 
 
 def options(flags):
@@ -95,6 +116,8 @@ def options(flags):
     mode.add_argument('--until', type=int)
     parser.add_argument('--interval', type=int, default=0)
     parser.add_argument('--notify', action='store_true')
+    parser.add_argument('--title', default='')
+    parser.add_argument('--eta-seconds', type=int, default=0)
     opt = parser.parse_args(flags)
     count = opt.until if opt.until is not None else opt.steps if opt.steps is not None else 1
     if not 1 <= count <= 2**31-1 or not 0 <= opt.interval <= 2**31-1:
@@ -103,8 +126,14 @@ def options(flags):
         parser.error('--until requires a positive --interval')
     if opt.interval and opt.until is None and opt.steps is None:
         parser.error('--interval requires --steps or --until')
+    if opt.title and (not re.fullmatch(r'[가-힣a-zA-Z0-9][가-힣a-zA-Z0-9 ()·.,+_-]{0,47}', opt.title)
+                      or re.search(r'[a-zA-Z0-9_-]{24,}', opt.title)):
+        parser.error('use a short public task title without paths or credentials')
+    if not 0 <= opt.eta_seconds <= 2**31-1:
+        parser.error('invalid estimate')
     if flags:
-        return ('until' if opt.until is not None else 'steps', count, opt.interval, opt.notify)
+        return ('until' if opt.until is not None else 'steps', count, opt.interval, opt.notify,
+                opt.title, opt.eta_seconds)
 
 
 def execute(db, seq, args, cwd, env, output):

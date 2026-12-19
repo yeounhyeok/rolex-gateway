@@ -97,6 +97,14 @@ CREATE TABLE IF NOT EXISTS background(
  seq INTEGER PRIMARY KEY REFERENCES inbox(seq),parent INTEGER NOT NULL REFERENCES inbox(seq),
  anchor INTEGER NOT NULL, token TEXT UNIQUE NOT NULL, started INTEGER, result INTEGER, closed INTEGER);
 CREATE INDEX IF NOT EXISTS background_open ON background(seq) WHERE closed IS NULL;
+CREATE TABLE IF NOT EXISTS background_meta(
+ seq INTEGER PRIMARY KEY REFERENCES background(seq), signature TEXT NOT NULL, title TEXT NOT NULL,
+ estimate INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS background_signature ON background_meta(signature);
+CREATE TABLE IF NOT EXISTS background_seen(
+ native TEXT NOT NULL REFERENCES bindings(native) ON DELETE CASCADE,
+ backend TEXT NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES background(seq),
+ PRIMARY KEY(native,backend,session,seq));
 CREATE TABLE IF NOT EXISTS outgoing(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),folder TEXT NOT NULL UNIQUE);
 
 CREATE TABLE IF NOT EXISTS route_options(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), effort TEXT NOT NULL, inherit INTEGER NOT NULL, default_for TEXT NOT NULL);

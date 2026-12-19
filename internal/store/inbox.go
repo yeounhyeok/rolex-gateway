@@ -66,6 +66,7 @@ type Turn struct {
 	Resume                 bool
 	FileID, FileType       string
 	Merged                 []int64 // queued chat messages folded into this turn
+	backgroundRead         []int64
 }
 
 func Open(dir string) (*Store, error) {
@@ -124,6 +125,10 @@ func answer(tx *sql.Tx, seq int64, body string) error {
 	return e
 }
 func (s *Store) Accept(in telegram.Input) (Action, error) {
+	return s.AcceptWithActivity(in, nil)
+}
+
+func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action, error) {
 	var a Action
 	key := in.Scope.Key()
 	tx, e := s.db.Begin()
@@ -225,9 +230,20 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 				return a, e
 			}
 		}
-		if a.Job == 0 && state == "queued" && statusCheck(in) {
-			if reply, e = interruptionStatus(tx, key, a.Seq); e != nil {
+		if target, ok := progressQuestion(in); state == "queued" && ok {
+			if target == 0 {
+				target = a.Job
+			}
+			if reply, e = progressReply(tx, in.Scope, a.Seq, target, activity); e != nil {
 				return a, e
+			}
+			if reply == "" && target == 0 {
+				if reply, e = interruptionStatus(tx, key, a.Seq); e != nil {
+					return a, e
+				}
+				if reply == "" && strings.Trim(strings.TrimSpace(strings.ReplaceAll(strings.ToLower(in.Text), "@"+strings.ToLower(in.Scope.Bot), "")), "?？") != "" {
+					reply = "이 대화에서 지금 진행 중인 요청은 없습니다. /jobs 에서 최근 작업을 확인할 수 있습니다."
+				}
 			}
 			if reply != "" {
 				state = "done"
@@ -277,7 +293,16 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 			state, reply = "done", in.Reply
 			break
 		}
-		reply, e = jobStatus(tx, key, in.Text)
+		if in.Command == "/jobs" {
+			reply, e = progressReply(tx, in.Scope, a.Seq, 0, activity)
+		} else if in.Text != "" {
+			if id, err := strconv.ParseInt(in.Text, 10, 64); err == nil && id > 0 {
+				reply, e = progressReply(tx, in.Scope, a.Seq, id, activity)
+			}
+		}
+		if reply == "" && e == nil {
+			reply, e = jobStatus(tx, key, in.Text)
+		}
 		if e == nil && in.Command == "/status" && in.Reply != "" {
 			var active, waiting int
 			e = tx.QueryRow("SELECT count(*) FILTER(WHERE state='running'),count(*) FILTER(WHERE state='queued') FROM inbox WHERE scope=? AND job=0 AND seq!=?", key, a.Seq).Scan(&active, &waiting)
@@ -581,6 +606,11 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 		return e
 	}
 	if ok {
+		for _, seq := range t.backgroundRead {
+			if _, e = tx.Exec("INSERT OR IGNORE INTO background_seen(native,backend,session,seq) VALUES(?,?,?,?)", t.Native, t.HistoryBackend(), t.SessionID(), seq); e != nil {
+				return e
+			}
+		}
 		if t.Export != "" {
 			if _, e = tx.Exec("INSERT INTO outgoing(seq,folder) VALUES(?,?)", t.Seq, t.Export); e != nil {
 				return e

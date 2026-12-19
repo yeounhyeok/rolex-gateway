@@ -81,3 +81,28 @@ class LocalSteps(unittest.TestCase):
 
     def test_plain_job(self):
         self.assertEqual(self.start('', 'echo once; exit 75'), (75,'once\n'))
+
+    def test_same_command_from_another_turn(self):
+        args = ['/bin/true']
+        seq, token = bg.reserve(self.root, 1, 'private handoff', args,
+                                bg.options(['--title', 'GPU 재측정','--eta-seconds','1200']))
+        self.assertEqual(self.db.execute('SELECT title,estimate FROM background_meta').fetchone(), ('GPU 재측정',1200))
+        self.db.executescript("""
+            UPDATE inbox SET state='done' WHERE seq=1;
+            INSERT INTO inbox(seq,bot,uid,scope,cmd,body,src,state)
+                VALUES(3,'test',3,'scope','','another',3,'running');
+            INSERT INTO turn_account VALUES(3,'test');""")
+        with self.assertRaisesRegex(SystemExit, 'Already registered #2'):
+            bg.reserve(self.root,3,'different handoff',args)
+        bg.run(self.root,seq,token)
+        with self.assertRaisesRegex(SystemExit, 'Already registered #2'):
+            bg.reserve(self.root,3,'racing completion',args)
+        with self.db:
+            self.db.execute('UPDATE background SET closed=unixepoch() WHERE seq=?',(seq,))
+            self.db.execute("UPDATE inbox SET state='done' WHERE seq=?",(seq,))
+        self.assertGreater(bg.reserve(self.root,3,'next run',args)[0],seq)
+
+    def test_private_paths_rejected_as_status_titles(self):
+        for title in ('/tmp/log', 'key=secret', 'hello\nprivate', 'A'*30):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                bg.options(['--title',title])

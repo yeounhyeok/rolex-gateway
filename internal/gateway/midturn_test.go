@@ -21,6 +21,42 @@ type gate struct {
 }
 
 func (p gate) Close() {}
+
+func TestProgressMentionsDuringRunningChat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db := fresh(t, filepath.Join(t.TempDir(), "db"))
+	var seen []string
+	p := gate{new(sync.Once), make(chan struct{}), make(chan struct{}), &seen}
+	g := New(db, policy, func(store.Turn) (session.Stream, error) { return p, nil })
+	defer g.Close()
+	g.live = map[int64]*Live{}
+	g.yolo = true
+	input(t, g, update(1, "GPU 다시 측정해줘"))
+	done := make(chan error, 1)
+	go func() { done <- g.Work(ctx) }()
+	select {
+	case <-p.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	g.LiveFor(1).add(claude.ToolMark + "🔧 Bash: private-command")
+	for i, text := range []string{"언제끝나? @test_bot", "@test_bot 뭐하니"} {
+		a := input(t, g, update(2+int64(i), text))
+		if a.Queued || a.Stop || a.CollectFor != 0 {
+			t.Fatal("unexpected interruption")
+		}
+		d := deliver(t, g, 201+int64(i))
+		if d.Command != "/status" || !strings.Contains(d.Body, "도구 1회") || strings.Contains(d.Body, "private-command") {
+			t.Fatal(d)
+		}
+	}
+	close(p.free)
+	must(t, <-done)
+	if d := deliver(t, g, 299); d.Seq != 1 || len(seen) != 1 || g.LiveFor(1).ClosedText() != "" {
+		t.Fatal("original task interrupted or replayed")
+	}
+}
 func (p gate) Send(ctx context.Context, text string, fn func(string)) (claude.Result, error) {
 	hold := false
 	*p.seen = append(*p.seen, text)

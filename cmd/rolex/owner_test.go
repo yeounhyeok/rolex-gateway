@@ -48,12 +48,14 @@ sid=a[-1]
 for raw in sys.stdin:
  msg=json.loads(raw)
  assert msg['session_id']==sid
- current=str(msg['message']['content']).split('[현재 발신자의 요청]')[-1]
+ history,_,current=str(msg['message']['content']).rpartition('[작업 현황 끝]')
+ current=current.split('[현재 발신자의 요청]')[-1]
  if 'group-check' in current:
   assert 'passive-human' in str(msg) and 'passive-bot' in str(msg) and 'other-topic-ignored' not in str(msg)
  if 'Orchid' in current:assert 'Orchid local-only evidence' in str(msg)
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
  if "background fixture" in current:
+  assert "stream fixture" in history and "stream fixture" not in current
   import time
   for _ in range(17):
    print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Bash",input={"command":"secret-command"})]))))

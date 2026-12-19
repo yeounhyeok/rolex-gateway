@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"rolex/internal/telegram"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -14,12 +13,6 @@ const lastRequest = `SELECT seq,state,body,cmd FROM inbox
  WHERE scope=? AND job=0 AND seq<? AND created>=unixepoch()-86400
  AND (cmd IN ('/new','/stop','/skill') OR (cmd='' AND state!='merged' AND trim(body) NOT IN ('?','??','???','？')))
  ORDER BY seq DESC LIMIT 1`
-
-func statusQuestion(s, bot string) bool {
-	s = strings.TrimSpace(strings.ToLower(s))
-	s = strings.TrimSpace(strings.TrimPrefix(s, "@"+strings.ToLower(bot)))
-	return s == "?" || s == "??" || s == "???" || s == "？"
-}
 
 func interruptionStatus(tx *sql.Tx, key string, seq int64) (string, error) {
 	var prev int64
@@ -134,8 +127,4 @@ func (s *Store) redirectedContext(t Turn) (string, error) {
 	}
 	slices.Reverse(parts)
 	return "[작성 중 받은 추가 메시지 · 앞선 요청]\n" + strings.Join(parts, "\n") + "\n[최신 메시지를 우선하고 관련 작업을 이어가세요. 이미 실행한 변경은 상태부터 확인하고 중복 실행하지 마세요.]\n", nil
-}
-
-func statusCheck(in telegram.Input) bool {
-	return in.FileID == "" && !in.Wait && statusQuestion(in.Text, in.Scope.Bot)
 }

@@ -172,6 +172,9 @@ func liveProgress(v gateway.LiveView, now time.Time) string {
 		body += "🧠 이전 대화 정리 중"
 	default:
 		body = renderLive(v.Tools, v.Text)
+		if strings.TrimSpace(v.Text) == "" && v.ToolCount > 0 {
+			body = header(v.Tools) + "⏳ 도구 호출 후 응답 대기 중"
+		}
 		if v.Complete {
 			body = strings.TrimSuffix(body, " ▍")
 		}
@@ -251,6 +254,15 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 			}
 		case version != l.Shown && now.Sub(l.Edited) >= liveGap || now.Sub(l.Edited) >= liveHeartbeat:
 			body := liveProgress(v, now)
+			if v.ToolCount > 0 && strings.TrimSpace(v.Text) == "" && !v.Compacting {
+				if child, exited := db.ActiveChild(l.Seq); child > 0 {
+					phase := "백그라운드 실행 중"
+					if exited {
+						phase = "명령 종료 · 후속 처리 대기"
+					}
+					body = strings.Replace(body, "⏳ 도구 호출 후 응답 대기 중", fmt.Sprintf("↳ #%d · %s", child, phase), 1)
+				}
+			}
 			if body == l.LastBody {
 				l.Shown = version
 				continue
