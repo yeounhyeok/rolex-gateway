@@ -201,7 +201,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 				return Input{}, Denied
 			}
 			cmd = key
-		case "/help", "/start", "/job", "/stop", "/new", "/receipt", "/jobs", "/status":
+		case "/help", "/start", "/job", "/stop", "/new", "/receipt", "/jobs", "/status", "/usage":
 			cmd = key
 		case "/model", "/backend", "/default", "/reasoning":
 			if len(text) > len(word)+60 {
@@ -236,7 +236,7 @@ func (p Policy) Admit(u Update) (Input, error) {
 				return Input{}, Denied
 			}
 		}
-		if cmd == "/jobs" && text != "" {
+		if (cmd == "/jobs" || cmd == "/usage") && text != "" {
 			return Input{}, Denied
 		}
 		if cmd == "/receipt" || ((cmd == "/stop" || cmd == "/status") && text != "") {

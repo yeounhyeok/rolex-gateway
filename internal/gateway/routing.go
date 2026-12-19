@@ -33,9 +33,8 @@ func (g *Engine) EnableAgy(cfg agy.Config) error {
 	g.agy = cfg
 	return nil
 }
-func (g *Engine) AttachAnthropic(api claude.API, usage func() string) {
+func (g *Engine) AttachAnthropic(api claude.API) {
 	g.api = api
-	g.usageSummary = usage
 }
 
 var modernClaude = regexp.MustCompile(`^(?:sonnet|haiku|opus|fable|claude-(?:fable-5|(?:opus|sonnet|haiku)-5|opus-4-[78])(?:-.*)?)$`)
@@ -171,11 +170,12 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 	}
 	if in.Command == "/status" {
 		in.Reply = label + " · Telegram 직접 수신"
-		private := g.history != nil && in.Scope.Profile == "main" && in.Scope.Bot == g.history.reader.Owner.Bot &&
-			in.Scope.Sender == g.history.reader.Owner.Sender && (in.Scope == g.history.reader.Owner ||
-			in.Scope.Kind == "topic" && in.Scope.Access == "forum-owner")
-		if g.usageSummary != nil && private {
-			in.Reply += "\n" + g.usageSummary()
+		return nil
+	}
+	if in.Command == "/usage" {
+		private := g.privateOperator(in.Scope)
+		in.Reply = strings.TrimSpace(g.tokenStatus(in.Scope, private))
+		if private {
 			if counts, last, err := g.db.SubscriptionCounts(in.Scope, [2]string{claude.First, claude.Second}); err == nil && last != "" {
 				slot := 1
 				if last == claude.Second {
@@ -188,7 +188,6 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			total, focused := g.db.PlanCounts(in.Scope, active, m)
 			in.Reply += fmt.Sprintf("\n최근 30일 최적화 비교 %d건 · 집중 방식 %d건", total, focused)
 		}
-		in.Reply += g.tokenStatus(in.Scope, private)
 		return nil
 	}
 	if arg == "" {

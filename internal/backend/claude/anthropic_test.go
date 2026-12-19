@@ -132,6 +132,10 @@ func TestQuotaThrottling(t *testing.T) {
 	normal, cap := 24.0, 100.0
 	reset := now.Add(time.Hour)
 	cache.update(id, now, Limits{window{&normal, &reset}, window{&cap, &reset}}, true, nil)
+	view := cache.Quotas([2]Identity{id, {}})
+	if view[0].FiveHour.Remaining != 76 || view[0].Week.Remaining != 0 || !view[0].Week.Known || view[1].Week.Known || view[0].Week.Reset != reset {
+		t.Fatal(view)
+	}
 	for i, d := range []time.Duration{4, 8, 16, 16} {
 		tick := now.Add(time.Duration(i+1) * time.Minute)
 		cache.update(id, tick, Limits{}, true, quotaThrottle{})

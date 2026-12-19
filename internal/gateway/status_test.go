@@ -12,7 +12,7 @@ import (
 	"rolex/internal/telegram"
 )
 
-func TestStatusProviderTokens(t *testing.T) {
+func TestUsageProviderTokens(t *testing.T) {
 	db := fresh(t, filepath.Join(t.TempDir(), "state"))
 	p := policy()
 	p.Chats[-20].Admins[43] = true
@@ -26,13 +26,13 @@ func TestStatusProviderTokens(t *testing.T) {
 	g.harness.guards[-21] = g.harness.guards[-20]
 	must(t, g.EnableRouting(codex.Config{}))
 	dm := func(id int64) telegram.Update {
-		return telegram.Update{ID: id, Message: &telegram.Message{ID: id + 100, Chat: telegram.Chat{ID: 42, Type: "private"}, From: telegram.User{ID: 42}, Text: "/status"}}
+		return telegram.Update{ID: id, Message: &telegram.Message{ID: id + 100, Chat: telegram.Chat{ID: 42, Type: "private"}, From: telegram.User{ID: 42}, Text: "/usage"}}
 	}
 	owner, err := p.Admit(dm(9))
 	must(t, err)
 	g.history = &privateHistory{}
 	g.history.reader.Owner = owner.Scope
-	g.usageSummary = func() string { return "PRIVATE QUOTA" }
+
 	in, err := p.Admit(update(1, "fixture"))
 	must(t, err)
 	_, err = db.Accept(in)
@@ -49,18 +49,18 @@ func TestStatusProviderTokens(t *testing.T) {
 		input(t, g, u)
 		return deliver(t, g, 200+u.ID).Body
 	}
-	for _, u := range []telegram.Update{update(2, "/status@test_bot"), dm(3)} {
+	for _, u := range []telegram.Update{update(2, "/usage@test_bot"), dm(3)} {
 		body := status(u)
-		for _, want := range []string{"Claude 구독", "Codex", "Antigravity", "Anthropic API", "24시간", "7일", "3,034", "신규 1,030", "캐시 2,000", "출력 4", "YOLO"} {
+		for _, want := range []string{"Claude 구독", "Codex", "Antigravity", "Anthropic API", "24시간", "7일", "3,034", "신규 1,030", "캐시 2,000", "출력 4"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("missing %s in %s", want, body)
 			}
 		}
-		if strings.Contains(body, "private text") || strings.Contains(body, "PRIVATE QUOTA") != (u.ID == 3) || strings.Contains(body, "Telegram 전체") != (u.ID == 3) {
+		if strings.Contains(body, "private text") || strings.Contains(body, "Telegram 전체") != (u.ID == 3) {
 			t.Fatal(body)
 		}
 	}
-	other := update(4, "/status")
+	other := update(4, "/usage")
 	other.Message.From.ID = 43
 	if body := status(other); strings.Contains(body, "3,034") || !strings.Contains(body, "이 대화") {
 		t.Fatal(body)
@@ -68,19 +68,19 @@ func TestStatusProviderTokens(t *testing.T) {
 	if body := status(update(5, "/status 1")); strings.Contains(body, "24시간") || strings.Contains(body, "3,034") {
 		t.Fatal(body)
 	}
-	forum := update(6, "/status")
+	forum := update(6, "/usage")
 	forum.Message.Chat.ID = -21
 	if body := status(forum); !strings.Contains(body, "3,034") || !strings.Contains(body, "Telegram 전체") {
 		t.Fatal(body)
 	}
-	topic := update(7, "/status")
+	topic := update(7, "/usage")
 	topic.Message.Thread = 8
-	if body := status(topic); strings.Contains(body, "3,034") || strings.Contains(body, "PRIVATE QUOTA") {
+	if body := status(topic); strings.Contains(body, "3,034") || strings.Contains(body, "Telegram 전체") {
 		t.Fatal(body)
 	}
 }
 
-func TestStatusAccountBreakdown(t *testing.T) {
+func TestUsageAccountBreakdown(t *testing.T) {
 	report := store.TokenReport{Slots: map[string]store.TokenUsage{
 		claude.First:  {Fresh: 2, Cached: 27, Output: 1, Week: 40, Count: 1},
 		claude.Second: {Fresh: 1, Output: 4, Week: 7, Count: 1},

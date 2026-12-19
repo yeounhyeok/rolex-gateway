@@ -41,7 +41,7 @@ type Engine struct {
 	codex          codex.Config
 	agy            agy.Config
 	api            claude.API
-	usageSummary   func() string
+	Limits         func(context.Context) backend.QuotaReport
 	harness        *harness
 	yolo           bool
 	RecallPath     string
@@ -130,13 +130,23 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if in.Command == "/skill" && g.prepare == nil {
 		return store.Action{}, telegram.Denied
 	}
+	if in.Command == "/status" && in.Text == "" && g.routing && g.Limits != nil {
+		in.Reply = store.QuotaPrivate
+		if g.canReadLimits(in.Scope) {
+			in.Reply = store.QuotaPending
+		}
+		return g.db.Accept(in)
+	}
 	if in.Command == "/history" {
 		return g.queueHistory(in)
 	}
 	if (in.Command == "/backend" || in.Command == "/default" || in.Command == "/reasoning") && !g.routing {
 		return store.Action{}, telegram.Denied
 	}
-	if g.routing && (in.Command == "/default" || in.Command == "/reasoning" || in.Command == "/backend" || in.Command == "/model" || in.Command == "/status" && in.Text == "") {
+	if in.Command == "/usage" && !g.routing {
+		return store.Action{}, telegram.Denied
+	}
+	if g.routing && (in.Command == "/usage" || in.Command == "/default" || in.Command == "/reasoning" || in.Command == "/backend" || in.Command == "/model" || in.Command == "/status" && in.Text == "") {
 		if e = g.routeReply(&in); e != nil {
 			return store.Action{}, e
 		}
@@ -544,6 +554,9 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 		return g.db.CompleteDelivery(d, 0, true)
 	}
 	sending := time.Now()
+	if d.Command == "/status" && d.Body == store.QuotaPending && !g.canReadLimits(d.Scope) {
+		return g.db.CompleteDelivery(d, 0, true)
+	}
 	id, err := send(ctx, d)
 	if g.routing {
 		fmt.Fprintf(os.Stderr, "seq=%d delivery_ms=%d\n", d.Seq, time.Since(sending).Milliseconds())

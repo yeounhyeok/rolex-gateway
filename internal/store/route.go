@@ -165,6 +165,16 @@ func (s *Store) SeedHandoff() error {
 	return e
 }
 
+// Only an actual, delivered quota menu can be refreshed. A numbered job
+// status, an interruption check or another topic never confers access.
+func (s *Store) QuotaMenu(scope telegram.Scope, seq, mid int64) bool {
+	var ok bool
+	return s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM inbox i JOIN outbox o USING(seq)
+ WHERE i.seq=? AND i.scope=? AND i.cmd='/status' AND i.body='' AND i.state='done'
+ AND o.body=? AND o.state='sent' AND o.sent_id=? AND i.created>=unixepoch()-1800)`,
+		seq, scope.Key(), QuotaPending, mid).Scan(&ok) == nil && ok
+}
+
 // An inline keyboard is a short-lived capability bound to a confirmed
 // outbound bot message in the exact topic. Any newer selection invalidates it.
 func (s *Store) MenuCommand(scope telegram.Scope, seq, mid int64) (string, error) {

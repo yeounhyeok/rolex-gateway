@@ -152,7 +152,7 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 		text := strings.TrimSpace(m.Text)
 		if words := strings.Fields(text); len(words) > 1 && strings.EqualFold(words[0], "@"+relayName) {
 			cmd, _, _ := strings.Cut(words[1], "@")
-			if cmd == "/model" || cmd == "/default" || cmd == "/reasoning" || cmd == "/history" || cmd == "/memory" || cmd == "/backend" || cmd == "/status" || cmd == "/restart" || cmd == "/now" || cmd == "/queue" || cmd == "/skill" {
+			if cmd == "/model" || cmd == "/default" || cmd == "/reasoning" || cmd == "/history" || cmd == "/memory" || cmd == "/backend" || cmd == "/status" || cmd == "/usage" || cmd == "/restart" || cmd == "/now" || cmd == "/queue" || cmd == "/skill" {
 				explicitTag = true
 				m.Text = strings.TrimSpace(text[len(words[0]):])
 			}
@@ -305,10 +305,15 @@ func (i intake) direct(ctx context.Context, wire pickerWire, u tgwire.Incoming, 
 	}
 	scope, menu, e := i.engine.Click(sub, *u.ID, q)
 	if e != nil {
-		_ = wire.AnswerButton(sub, q.ID, "메뉴를 사용할 수 없습니다. /model 또는 /backend를 다시 열어 주세요.")
+		_ = wire.AnswerButton(sub, q.ID, "메뉴를 사용할 수 없습니다. 해당 명령어로 다시 열어 주세요.")
 		if e != telegram.Denied {
 			fmt.Fprintln(os.Stderr, "picker lookup failed")
 		}
+		return nil
+	}
+	if menu.QuotaSeq > 0 {
+		_ = wire.AnswerButton(sub, q.ID, "한도를 확인하고 있습니다.")
+		go editQuota(ctx, i.engine, wire, scope, q.Message.ID, menu.QuotaSeq, menu.ResetTimes)
 		return nil
 	}
 	toast := ""

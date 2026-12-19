@@ -158,7 +158,7 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 				next = "b:" + claude.APIName
 			}
 			out.Keys = append(out.Keys, []telegram.Button{button(mark("Anthropic API · 별도 과금", engine == claude.APIName), next)})
-		} else if g.usageSummary != nil {
+		} else if g.Limits != nil {
 			out.Text += "\nAnthropic API 연결을 확인할 수 없습니다."
 		}
 		out.Keys = append(out.Keys, []telegram.Button{cancel})
@@ -252,6 +252,12 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 	in, e := p.Admit(telegram.Update{ID: uid, Message: &probe})
 	if e != nil || !p.Allows(in.Scope, true) || g.admit == nil || !g.admit(in.Scope) || !g.AudienceOK(ctx, in.Scope) {
 		return empty, none, telegram.Denied
+	}
+	if action == "quota" || action == "resets" {
+		if !g.canReadLimits(in.Scope) || !g.db.QuotaMenu(in.Scope, seq, m.ID) {
+			return empty, none, telegram.Denied
+		}
+		return in.Scope, telegram.Menu{QuotaSeq: seq, ResetTimes: action == "resets"}, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()

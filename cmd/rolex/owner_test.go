@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"rolex/internal/backend"
 	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/continuity"
@@ -372,6 +373,30 @@ for raw in sys.stdin:
 	dm := telegram.Message{Date: 4, Chat: telegram.Chat{ID: 42, Type: "private"}, From: telegram.User{ID: 42}, Text: "hello"}
 	if third := out(dm, false); third == first || third == second {
 		t.Fatal("DM collision")
+	}
+	g.Limits = func(context.Context) backend.QuotaReport {
+		return backend.QuotaReport{Codex: backend.QuotaWindows{FiveHour: backend.Remaining(28, time.Time{})}}
+	}
+	dm.Text = "/status"
+	if a, b := send(dm); !a || b {
+		t.Fatal("quota intake")
+	}
+	var status store.Delivery
+	must(g.Deliver(ctx, func(_ context.Context, d store.Delivery) (int64, error) {
+		status = d
+		return 12001, nil
+	}))
+	if status.Body != store.QuotaPending || status.Job != 0 {
+		t.Fatal(status)
+	}
+	var quotaWire fakeUpdates
+	editQuota(ctx, g, &quotaWire, status.Scope, 12001, status.Seq, false)
+	if !strings.Contains(quotaWire.menu.Text, "28%") || strings.Contains(quotaWire.menu.Text, "YOLO") || len(quotaWire.menu.Keys) != 1 {
+		t.Fatal(quotaWire.menu)
+	}
+	dm.Text = "/usage"
+	if body := out(dm, true); !strings.Contains(body, "토큰 사용량") || strings.Contains(body, "남은 한도") {
+		t.Fatal(body)
 	}
 }
 func TestProtectSharedReply(t *testing.T) {

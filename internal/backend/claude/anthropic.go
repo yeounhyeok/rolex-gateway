@@ -194,9 +194,11 @@ func (l Limits) load(now time.Time) backend.Load {
 }
 
 type UsageCache struct {
-	mu     sync.RWMutex
-	values map[Identity]Limits
-	checks map[Identity]quotaCheck
+	refresh   sync.Mutex
+	attempted time.Time
+	mu        sync.RWMutex
+	values    map[Identity]Limits
+	checks    map[Identity]quotaCheck
 }
 
 type quotaCheck struct {
@@ -257,6 +259,28 @@ func (u *UsageCache) Snapshot(ids [2]Identity) [2]backend.Load {
 	return loads
 }
 
+func (u *UsageCache) Quotas(ids [2]Identity) (result [2]backend.QuotaWindows) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	now := time.Now()
+	convert := func(w window) backend.QuotaWindow {
+		used, ok := w.percent(now)
+		if !ok {
+			return backend.QuotaWindow{}
+		}
+		var reset time.Time
+		if w.ResetsAt != nil {
+			reset = *w.ResetsAt
+		}
+		return backend.Remaining(100-used, reset)
+	}
+	for i, id := range ids {
+		l := u.current(id, now)
+		result[i] = backend.QuotaWindows{FiveHour: convert(l.Session), Week: convert(l.Week), Observed: u.checks[id].observed}
+	}
+	return
+}
+
 func (u *UsageCache) Summary(ids [2]Identity) string {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
@@ -286,6 +310,16 @@ func (u *UsageCache) Summary(ids [2]Identity) string {
 // Read only the current access token for the enrolled CLI. The CLI alone
 // owns refresh, storage and sign-in. Back off separately for each login.
 func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
+	// A status refresh and the routing poll may arrive together. Avoid
+	// duplicate calls and respect each account's independent retry window.
+	if !u.refresh.TryLock() {
+		return
+	}
+	defer u.refresh.Unlock()
+	if time.Since(u.attempted) < time.Minute || ctx.Err() != nil {
+		return
+	}
+	u.attempted = time.Now()
 	var wg sync.WaitGroup
 	var next [2]Limits
 	var verified, skip [2]bool
@@ -320,6 +354,9 @@ func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for i, id := range p.IDs {

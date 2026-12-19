@@ -260,7 +260,7 @@ func relay() error {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Anthropic API unavailable; subscription routing unchanged")
 	}
-	g.AttachAnthropic(api, func() string { return usage.Summary(pair.IDs) })
+	g.AttachAnthropic(api)
 	cfg := installedCodex(ctx, home, root)
 	if e = g.EnableRouting(cfg); e != nil {
 		return e
@@ -269,6 +269,7 @@ func relay() error {
 	if e = g.EnableAgy(agyCfg); e != nil {
 		return e
 	}
+	g.Limits = liveLimits(pair, usage, cfg, agyCfg)
 	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d anthropic_api_models=%d agy_models=%d\n", g.Model(), len(cfg.Models), len(api.Models), len(agyCfg.Models))
 	g.Refresh = refreshProfile(root, owner, topics, profile, library)
 	go library.Warm()
@@ -316,6 +317,14 @@ func relay() error {
 					return wire.Send(ctx, d)
 				}
 				sendExports(ctx, root, &d, wire, g.AudienceOK)
+				if d.Command == "/status" && d.Body == store.QuotaPending {
+					keys := telegram.Keyboard{{{Text: "🔄 새로고침", Data: fmt.Sprintf("%s%d:quota", gateway.PickerPrefix, d.Seq)}}}
+					id, err := wire.SendWithKeys(ctx, d, keys)
+					if err == nil && id > 0 {
+						go editQuota(ctx, g, wire, d.Scope, id, d.Seq, false)
+					}
+					return id, err
+				}
 				if d.Picker && g.AudienceOK(ctx, d.Scope) {
 					menu, err := g.Picker(d.Scope, d.Command, d.Seq, "home")
 					if err != nil {

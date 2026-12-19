@@ -23,6 +23,10 @@ import (
 var schema string
 var Stale = errors.New("no matching active turn")
 
+// Replace only at authorized delivery time. Never persist account quotas.
+const QuotaPrivate = "계정 한도는 운영자 DM과 개인 포럼에서 확인할 수 있습니다."
+const QuotaPending = "🔋 Claude · Codex · agy 한도 조회 중…"
+
 type Store struct {
 	db   *sql.DB
 	lock *os.File
@@ -213,7 +217,7 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		a.Job = a.Seq
 	case "":
 		if in.ReplyID != 0 {
-			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state IN ('sent','restart_wait','restart_ready') UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/jobs','/model','/backend','/new','/restart','/stop','/now','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
+			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state IN ('sent','restart_wait','restart_ready') UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.scope=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/usage','/jobs','/model','/backend','/new','/restart','/stop','/now','/help','/start')))`, key, in.ReplyID).Scan(&a.Job)
 			if errors.Is(e, sql.ErrNoRows) {
 				state = "rejected"
 				reply = "이 대화에서 확인할 수 없는 답장입니다."
@@ -256,14 +260,23 @@ func (s *Store) Accept(in telegram.Input) (Action, error) {
 		}
 	case "/help", "/start":
 		state = "done"
-		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /restart 작업 후 ROLEX 재시작(대화 유지) · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /status 프로바이더별 토큰 사용량과 작업 상태 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
+		reply = "ROLEX · /reasoning 추론 강도 · /default 내 기본 모델 · /history 검색어 · /memory 기억 관리\n/backend 실행기 · /model 모델 확인 및 변경 · /new 새 대화 · /restart 작업 후 ROLEX 재시작(대화 유지) · /stop 중단 · /job 작업 · /jobs 백그라운드 포함 목록 · /status 남은 한도 · /usage 토큰 사용량 · /continue #번호 요청 · /queue 질문 대기\n메시지를 보내면 진행 중인 답변에 바로 반영합니다. /now 로 대기 질문을 바로 처리합니다."
 	case "/restart":
 		if in.Text != "" || in.FileID != "" || in.FromPicker {
 			return a, telegram.Denied
 		}
 		state = "done"
 		reply = "🔄 ROLEX 시스템 · 재시작 접수\n진행 중인 작업과 답변 전송을 마치고 재시작합니다. 수신이 복구되면 이 대화에 알려 드립니다."
+	case "/usage":
+		if in.Reply == "" || in.Text != "" {
+			return a, telegram.Denied
+		}
+		state, reply = "done", in.Reply
 	case "/jobs", "/status":
+		if in.Command == "/status" && in.Text == "" && (in.Reply == QuotaPending || in.Reply == QuotaPrivate) {
+			state, reply = "done", in.Reply
+			break
+		}
 		reply, e = jobStatus(tx, key, in.Text)
 		if e == nil && in.Command == "/status" && in.Reply != "" {
 			var active, waiting int

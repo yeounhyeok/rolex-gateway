@@ -22,7 +22,7 @@ func TestAnthropicPickerAndIsolation(t *testing.T) {
 	g.model = "sonnet"
 	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
 	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
-	g.AttachAnthropic(claude.API{Models: []string{claude.APIDefault, "claude-haiku-5-5"}}, nil)
+	g.AttachAnthropic(claude.API{Models: []string{claude.APIDefault, "claude-haiku-5-5"}})
 	must(t, g.EnableRouting(codex.Config{}))
 	var n int64
 	send := func(q string) store.Delivery {
@@ -92,7 +92,7 @@ func TestBalanceAndProviderHistory(t *testing.T) {
 	g.history = &privateHistory{}
 	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
 	must(t, g.EnableRouting(codex.Config{}))
-	g.AttachAnthropic(claude.API{Models: []string{claude.APIDefault}}, nil)
+	g.AttachAnthropic(claude.API{Models: []string{claude.APIDefault}})
 	ids := [2]claude.Identity{{Name: "A", Fingerprint: "a"}, {Name: "B", Fingerprint: "b"}}
 	usage := map[string]int{"A": 9, "B": 5}
 	var cacheKeys []string
