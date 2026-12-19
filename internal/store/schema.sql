@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS inbox(
   state TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(bot,uid));
 CREATE TABLE IF NOT EXISTS note_versions(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), digest BLOB NOT NULL CHECK(length(digest)=32), parent INTEGER REFERENCES note_versions(seq));
 CREATE INDEX IF NOT EXISTS pending ON inbox(state,seq);
+CREATE INDEX IF NOT EXISTS inbox_created ON inbox(created);
 CREATE UNIQUE INDEX IF NOT EXISTS serial ON inbox(scope,job) WHERE state='running';
 CREATE TABLE IF NOT EXISTS outbox(
   seq INTEGER PRIMARY KEY REFERENCES inbox(seq),body TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',sent_id INTEGER);
@@ -29,6 +30,11 @@ CREATE TRIGGER IF NOT EXISTS clock_stop AFTER UPDATE OF state ON inbox WHEN OLD.
  DELETE FROM job_clock WHERE seq=NEW.seq; END;
 CREATE TABLE IF NOT EXISTS receipts(scope TEXT NOT NULL,job INTEGER NOT NULL,summary TEXT NOT NULL,PRIMARY KEY(scope,job));
 CREATE TABLE IF NOT EXISTS usage(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),stats TEXT NOT NULL);
+-- Numeric observations only. Retain them across /new, like usage itself.
+CREATE TABLE IF NOT EXISTS turn_metrics(
+ seq INTEGER PRIMARY KEY REFERENCES inbox(seq) ON DELETE CASCADE,
+ mode TEXT NOT NULL, tools INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL,
+ corrected INTEGER NOT NULL DEFAULT 0);
 -- Lower bounds on interrupted Codex calls, never mixed with completed usage.
 CREATE TABLE IF NOT EXISTS partial_usage(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),
  fresh INTEGER NOT NULL,cached INTEGER NOT NULL,generated INTEGER NOT NULL);

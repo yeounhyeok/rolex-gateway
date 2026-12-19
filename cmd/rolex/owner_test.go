@@ -37,7 +37,7 @@ if a[1]=="auth":
  print(json.dumps(dict(loggedIn=True,authMethod='claude.ai',apiProvider='firstParty',orgId=os.path.basename(home),email='fixture@example.invalid',configDirectory=config)))
  sys.exit(0)
 assert os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]=="278048"
-assert os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]=="75"
+assert os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]=="80"
 assert config.startswith(home+"/test/accounts/") and os.getcwd()==os.path.dirname(config)+"/work"
 assert a[a.index('--permission-mode')+1]=="bypassPermissions"
 assert "--restricted" not in a and a[a.index("--add-dir")+1]==home

@@ -60,13 +60,14 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 				if !self.routing || t.Slot != "codex" || t.IdentityHash != self.codex.Identity {
 					return nil, telegram.Denied
 				}
+				prompt += "\n셸 호출은 max_output_tokens를 처음 800으로 두고 필요할 때 늘리세요. 독립 조회는 묶되 결과를 먼저 필터링하세요."
 				return &codex.Stream{Config: self.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Prefix: func(key string) (string, string) { return db.CodexPrefix(t, key) }, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
 			if t.Backend == agy.Name {
 				if !self.routing || t.Slot != agy.Name || t.IdentityHash != self.agy.Identity {
 					return nil, telegram.Denied
 				}
-				prompt += "\n도구 출력은 먼저 검색·범위 지정·로컬 집계로 필요한 줄만 확인하세요(처음 약 3천 자). 필요하면 이어서 읽고, 전체 로그나 같은 파일을 반복 출력하지 마세요. 독립적인 짧은 조회는 한 번에 묶고, 일시 오류 후에는 이미 실행한 작업을 확인하세요."
+				prompt += "\n독립 조회는 한 번에 묶고 각 결과는 처음 약 1,800자만 보세요. 대용량 파일은 검색한 줄 번호부터 읽고, 반복 조회는 차이만 보세요. 일시 오류 후에는 이미 실행한 작업을 확인하세요."
 				return &agy.Stream{Config: self.agy, Model: m, Prompt: prompt, Conversation: t.Thread, PromptHash: t.PromptHash, Bind: func(conversation, hash string) error { return db.BindAgy(t, conversation, hash) }}, nil
 			}
 			if t.Backend == claude.APIName {

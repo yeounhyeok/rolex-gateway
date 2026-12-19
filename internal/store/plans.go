@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"rolex/internal/telegram"
 	"slices"
@@ -82,10 +83,20 @@ func (s *Store) ChoosePlan(t Turn, kind string) Plan {
 // Only an explicit correction of the immediately preceding delivered exchange
 // counts. A reset, a stop, a different sender or a different topic is a boundary.
 func (s *Store) CorrectPrevious(t Turn) error {
-	_, err := s.db.Exec(`UPDATE plan_samples SET corrected=1 WHERE seq=(
+	var seq int64
+	err := s.db.QueryRow(`SELECT seq FROM outbox WHERE state='sent' AND seq=(
  SELECT seq FROM inbox WHERE scope=? AND seq<? AND job=0 AND state!='merged'
- AND cmd IN ('','/new','/stop','/skill') AND created>=unixepoch()-900 ORDER BY seq DESC LIMIT 1)
- AND seq IN (SELECT seq FROM outbox WHERE state='sent' AND seq=plan_samples.seq)`, t.Scope.Key(), t.Seq)
+ AND cmd IN ('','/new','/stop','/skill') AND created>=unixepoch()-900 ORDER BY seq DESC LIMIT 1)`, t.Scope.Key(), t.Seq).Scan(&seq)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = s.db.Exec("UPDATE turn_metrics SET corrected=1 WHERE seq=?", seq); err != nil {
+		return err
+	}
+	_, err = s.db.Exec("UPDATE plan_samples SET corrected=1 WHERE seq=?", seq)
 	return err
 }
 

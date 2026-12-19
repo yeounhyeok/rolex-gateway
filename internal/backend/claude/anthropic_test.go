@@ -113,6 +113,7 @@ func TestRankBothWindows(t *testing.T) {
 		{limits(100, 4), limits(99, 99), 1},
 		{limits(1, 100), Limits{}, 1},
 		{Limits{}, limits(1, 3), -1},
+		{limits(95, 55), Limits{}, 1},
 	} {
 		u := UsageCache{values: map[Identity]Limits{ids[0]: tc.a, ids[1]: tc.b}}
 		q := u.Snapshot(ids)
@@ -121,5 +122,36 @@ func TestRankBothWindows(t *testing.T) {
 				t.Fatal("unexpected account preference", q, tc.want)
 			}
 		}
+	}
+}
+
+func TestQuotaThrottling(t *testing.T) {
+	var cache UsageCache
+	now := time.Now()
+	id := Identity{"A", "alpha"}
+	normal, cap := 24.0, 100.0
+	reset := now.Add(time.Hour)
+	cache.update(id, now, Limits{window{&normal, &reset}, window{&cap, &reset}}, true, nil)
+	for i, d := range []time.Duration{4, 8, 16, 16} {
+		tick := now.Add(time.Duration(i+1) * time.Minute)
+		cache.update(id, tick, Limits{}, true, quotaThrottle{})
+		if cache.checks[id].retry.Sub(tick) != d*time.Minute || !cache.current(id, tick).load(tick).Exhausted() {
+			t.Fatal("throttle erased cap", i)
+		}
+	}
+	later := now.Add(11 * time.Minute)
+	if l := cache.current(id, later); l.Session.Utilization != nil || !l.load(later).Exhausted() || l.load(reset).Known {
+		t.Fatal("stale limit or lost active cap")
+	}
+	cache.update(id, later, Limits{window{&normal, nil}, window{&normal, nil}}, true, nil)
+	if !cache.checks[id].retry.IsZero() || cache.current(id, later.Add(11*time.Minute)).load(later.Add(11*time.Minute)).Known {
+		t.Fatal("cache expiry")
+	}
+	cache.update(id, later, Limits{}, false, ErrAccount)
+	if !cache.Snapshot([2]Identity{id, {}})[0].Unavailable {
+		t.Fatal("unverified identity selected")
+	}
+	if retryDelay("700", now) != 700*time.Second || retryDelay("bad", now) != 0 {
+		t.Fatal("retry-after")
 	}
 }

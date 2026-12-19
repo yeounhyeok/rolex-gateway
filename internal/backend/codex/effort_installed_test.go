@@ -31,7 +31,7 @@ func TestInstalledReasoning(t *testing.T) {
 	for _, m := range c.Models {
 		limit := compactLimit(windows[m].usable)
 		t.Log(m, windows[m], limit)
-		if limit == 0 || limit != windows[m].usable*3/4 || limit > 193536 {
+		if limit == 0 || limit != windows[m].usable*4/5 || limit > 206438 {
 			t.Errorf("unverified compaction for %s", m)
 		}
 		if !slices.Contains(c.Efforts[m], "high") {

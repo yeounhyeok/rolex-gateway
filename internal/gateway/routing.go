@@ -173,6 +173,13 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		in.Reply = label + " · Telegram 직접 수신"
 		if g.usageSummary != nil && g.history != nil && in.Scope.Sender == g.history.reader.Owner.Sender && in.Scope.Profile == "main" {
 			in.Reply += "\n" + g.usageSummary()
+			if counts, last, err := g.db.SubscriptionCounts(in.Scope, [2]string{claude.First, claude.Second}); err == nil && last != "" {
+				slot := 1
+				if last == claude.Second {
+					slot = 2
+				}
+				in.Reply += fmt.Sprintf("\n이 대화 구독 최근 %d건 · 1번 %d건 · 2번 %d건 · 직전 %d번", counts[0]+counts[1], counts[0], counts[1], slot)
+			}
 		}
 		if g.yolo {
 			total, focused := g.db.PlanCounts(in.Scope, active, m)

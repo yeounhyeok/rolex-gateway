@@ -22,8 +22,20 @@ class CronTest(unittest.TestCase):
         with patch.object(rc, 'account') as account, patch.object(rc, 'execute', return_value='OK') as execute:
             account.return_value.__enter__.return_value = Path('/fixture')
             rc.agent(dict(prompt='test'), '')
-            self.assertEqual(execute.call_args.args[3]['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'], '75')
+            self.assertEqual(execute.call_args.args[3]['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'], '80')
             self.assertEqual(execute.call_args.args[3]['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '278048')
+            self.assertEqual(execute.call_args.args[3]['BASH_MAX_OUTPUT_LENGTH'], '6000')
+
+    def test_rotate_only_on_equal_preference(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(rc, 'ROOT', Path(d)):
+            a, b = 'Claude-1-new', 'Claude-2-new'
+            for slot in (a,b):
+                (rc.ROOT/'accounts'/slot).mkdir(parents=True)
+            for rotate, expected in [(True, [a,b,a]), (False, [a,a])]:
+                rc.save(rc.ROOT/'claude-order.json', dict(slots=[a,b], rotate=rotate, expires=rc.time.time()+100))
+                for want in expected:
+                    with rc.account() as home:
+                        self.assertEqual(home.name, want)
 
     def test_account_order(self):
         with tempfile.TemporaryDirectory() as d, patch.object(rc, 'ROOT', Path(d)):

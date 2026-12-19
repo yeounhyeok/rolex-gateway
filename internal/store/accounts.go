@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"rolex/internal/backend"
+	"rolex/internal/telegram"
 )
 
 // Immutable account snapshots. A missing percentage is not zero utilization.
@@ -114,17 +115,64 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	return nil
 }
 
+// Don't alternate every prompt: a new login loses the hot prompt cache.
+// Compare the more constrained window first, as for a new assignment.
+func switchLogin(current, spare backend.Load, streak int) bool {
+	if spare.Exhausted() {
+		return false
+	}
+	if current.Exhausted() {
+		return true
+	}
+	if current.Known && spare.Known {
+		diff := current.Peak - spare.Peak
+		if diff == 0 {
+			diff = current.Other - spare.Other
+		}
+		if diff >= 3 {
+			return true
+		}
+		if diff <= -3 {
+			return false
+		}
+		if current.Peak >= 95 || spare.Peak >= 95 {
+			return diff > 0 || diff == 0 && streak >= 3
+		}
+	} else if current.Known && current.Peak >= 95 || spare.Known && spare.Peak >= 95 {
+		return spare.PreferTo(current)
+	}
+	return streak >= 3
+}
+
+// Return only counters for the operator's own chat. Keep identities, other
+// topics and the contents of either transcript out of status messages.
+func (s *Store) SubscriptionCounts(scope telegram.Scope, slots [2]string) (counts [2]int, last string, err error) {
+	err = s.db.QueryRow(`WITH recent AS (
+ SELECT c.seq, t.slot FROM bindings b JOIN confirmed_turns c USING(native)
+ JOIN turn_account t USING(seq) JOIN outbox o USING(seq)
+ WHERE b.scope=? AND b.job=0 AND o.state='sent' AND c.backend IN ('claude','claude-alt')
+ ORDER BY c.seq DESC LIMIT 12)
+ SELECT count(*) FILTER(WHERE slot=?),count(*) FILTER(WHERE slot=?),
+ coalesce((SELECT slot FROM recent ORDER BY seq DESC LIMIT 1),'') FROM recent`, scope.Key(), slots[0], slots[1]).Scan(&counts[0], &counts[1], &last)
+	return
+}
+
 // Each enrolled account keeps a separate CLI history under its own private
-// config directory. Never move credentials or copy a live transcript.
-// Stay warm for small differences. Cross the boundary only between requests.
+// config directory. Only count successful replies on this binding.
 func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) error {
 	other := pair[0]
 	if other.Slot == primary.Slot {
 		other = pair[1]
 	}
 	var last string
-	err := tx.QueryRow(`SELECT backend FROM confirmed_turns WHERE native=? AND backend IN ('claude','claude-alt') ORDER BY seq DESC LIMIT 1`, t.Native).Scan(&last)
-	if err != nil && err != sql.ErrNoRows {
+	var streak int
+	err := tx.QueryRow(`WITH recent AS (
+ SELECT c.seq,c.backend,o.state FROM confirmed_turns c JOIN outbox o USING(seq)
+ WHERE native=? AND c.backend IN ('claude','claude-alt') ORDER BY c.seq DESC LIMIT 3)
+ SELECT coalesce((SELECT backend FROM recent ORDER BY seq DESC LIMIT 1),''),
+ count(*) FILTER(WHERE state='sent' AND backend=(SELECT backend FROM recent ORDER BY seq DESC LIMIT 1))
+ FROM recent`, t.Native).Scan(&last, &streak)
+	if err != nil {
 		return err
 	}
 	t.Alternate = last == "claude-alt"
@@ -135,7 +183,7 @@ func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) erro
 	if current.Exhausted() && spare.Exhausted() {
 		return NoAccount
 	}
-	if current.Exhausted() || (current.Known && spare.Known && current.Peak-spare.Peak >= 10) {
+	if switchLogin(current.Load, spare.Load, streak) {
 		t.Alternate = !t.Alternate
 	}
 	if t.Alternate {

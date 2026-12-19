@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 68941f1401377da29a5bef1b5aba40daf2703e122ba9afcc8e1181125c8c36ca
+    digest: 95e9222c6442a473205723d784c32840427d5e18f2feaf0378cb305c805721b6
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -62,6 +62,12 @@
         src: "{{ repo }}/deploy/media.py"
         dest: /home/ubuntu/.rolex/media.py
         mode: '0600'
+    - name: Install read-only output preview and usage report
+      ansible.builtin.copy:
+        src: "{{ repo }}/deploy/{{ item }}.py"
+        dest: "/home/ubuntu/.rolex/{{ item }}"
+        mode: '0700'
+      loop: [peek, usage]
     - name: Install the local scoped search helper
       ansible.builtin.copy:
         src: "{{ repo }}/deploy/recall.py"

@@ -29,7 +29,7 @@ func TestAnswerFooter(t *testing.T) {
 		want string
 	}{
 		{store.Delivery{ModelLabel: "Codex · GPT-6.3-astra", Effort: "xhigh", ContextUsed: 129024, ContextWindow: 258048}, "Codex · GPT-6.3-astra · xhigh · 컨텍스트 50% (126k/252k)"},
-		{store.Delivery{ModelLabel: "Antigravity · gemini-4-hydrogen-high", Effort: "high", ContextUsed: 193536, ContextWindow: 258048}, "Antigravity · gemini-4-hydrogen · high · 컨텍스트 75% (189k/252k)"},
+		{store.Delivery{ModelLabel: "Antigravity · gemini-4-hydrogen-high", Effort: "high", ContextUsed: 206438, ContextWindow: 258048}, "Antigravity · gemini-4-hydrogen · high · 컨텍스트 80% (201.6k/252k)"},
 		{store.Delivery{ModelLabel: "Claude Sonnet 5.5", Effort: "max", ContextUsed: 5679, ContextWindow: 258048}, "Claude Sonnet 5.5 · max · 컨텍스트 2.2% (5.5k/252k)"},
 		{store.Delivery{ModelLabel: "Anthropic API · Opus 5.5", Effort: "medium", ContextUsed: 24, ContextWindow: 258048}, "Anthropic API · Opus 5.5 · medium · 컨텍스트 <0.1% (24/252k)"},
 		{store.Delivery{ModelLabel: "Claude Sonnet", Effort: "low", ContextUsed: 894}, "Claude Sonnet · low · 컨텍스트 894"},

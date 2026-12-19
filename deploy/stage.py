@@ -121,7 +121,11 @@ def verify(digest):
     for src,dst in [('rolex_ops.md','SKILL.md'),('rolex_ops_runtime.md','references/runtime.md')]:
         if sha(repo/'deploy'/src)!=sha(activate.root/'skills/devops/rolex-ops'/dst):
             raise SystemExit('installed operations skill differs from release')
+    for helper in ('peek','usage'):
+        if sha(repo/'deploy'/(helper+'.py'))!=sha(activate.root/helper):
+            raise SystemExit('installed efficiency helper differs from release')
     subprocess.run([sys.executable,'-B',activate.root/'health.py','--cron','--history'],check=True)
+    subprocess.run([activate.root/'usage','--watch'],check=True)
     print('ROLEX verified',pid,digest,flush=True)
 
 

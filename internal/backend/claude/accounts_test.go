@@ -10,7 +10,7 @@ import (
 
 func TestCompactionPercentage(t *testing.T) {
 	for _, cfg := range []Config{{}, {ownerHome: t.TempDir()}, {apiKeyFile: "fixture"}} {
-		if !slices.Contains(cfg.env(), "CLAUDE_CODE_AUTO_COMPACT_WINDOW=278048") || !slices.Contains(cfg.env(), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75") {
+		if !slices.Contains(cfg.env(), "CLAUDE_CODE_AUTO_COMPACT_WINDOW=278048") || !slices.Contains(cfg.env(), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=80") {
 			t.Fatal("compaction policy missing")
 		}
 	}
@@ -18,7 +18,7 @@ func TestCompactionPercentage(t *testing.T) {
 
 func TestOwnerOutputLimit(t *testing.T) {
 	cfg := Config{Home: t.TempDir(), ownerHome: t.TempDir()}
-	if !slices.Contains(cfg.env(), "BASH_MAX_OUTPUT_LENGTH=8000") {
+	if !slices.Contains(cfg.env(), "BASH_MAX_OUTPUT_LENGTH=6000") {
 		t.Fatal("owner shell output limit missing")
 	}
 }

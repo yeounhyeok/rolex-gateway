@@ -281,6 +281,7 @@ func TestAnswerDetailsAreLastCallOnly(t *testing.T) {
 		db, scope, p := chatDB(t)
 		v := chatTurn(t, db, scope, p, 1, "question")
 		v.ModelLabel, v.Backend, v.Effort, v.ContextWindow = "model", provider, "high", 258400
+		v.ToolEvents, v.ElapsedMS = 5, 456
 		v.LastUsage = []byte(`{"input_tokens":300,"cache_read_input_tokens":8000,"cache_creation_input_tokens":700,"output_tokens":100}`)
 		stats := []byte(`{"last":{"inputTokens":9000,"cachedInputTokens":8000,"outputTokens":100},"turn":{"inputTokens":60000,"cachedInputTokens":41000,"outputTokens":1500},"input_tokens":80000,"output_tokens":600}`)
 		ensure(t, db.Finish(v, "answer", stats, true))
@@ -294,5 +295,108 @@ func TestAnswerDetailsAreLastCallOnly(t *testing.T) {
 		if n != 9000 {
 			t.Fatal("cold window changed", n)
 		}
+		ensure(t, db.CompleteDelivery(d, 10, false))
+		ensure(t, db.CorrectPrevious(Turn{Scope: scope, Seq: 2}))
+		ensure(t, db.db.QueryRow("SELECT count(*) FROM turn_metrics WHERE seq=1 AND tools=5 AND elapsed_ms=456 AND mode='new' AND corrected=1").Scan(&n))
+		if n != 1 {
+			t.Fatal("usage trend missing tool or correction evidence")
+		}
+	}
+}
+
+func TestSpecificExamplesAndContinuations(t *testing.T) {
+	for _, q := range []string{"로컬에서 70b이런거 돌릴 수 있나", "메모리 32GB 이런거 얼마인가?", "GPU 24GB에서 쓸 수 있는 모델은 무엇인가?"} {
+		if !independent(Turn{Text: q}) {
+			t.Errorf("concrete example treated as a continuation: %s", q)
+		}
+	}
+	for _, q := range []string{"이런거 얼마인가?", "아까 언급한 70b이런거 뭐야?", "그럼 70b이런거는 어때?", "아까 그 모델 말고 70b이런거 있나?", "이런거를 누가 사용했나?", "70b이런거로 변경해도 되나?", "70b이런거 저장해 줘?", "70b이런거 말고 그 모델은 어때?", "저번처럼 새 서버 상태 점검해줘"} {
+		if independent(Turn{Text: q}) {
+			t.Errorf("lost continuity: %s", q)
+		}
+	}
+}
+
+func TestRepeatedLargeMisses(t *testing.T) {
+	for _, engine := range []string{"agy", "claude", "codex", "anthropic-api"} {
+		t.Run(engine, func(t *testing.T) {
+			db, scope, p := chatDB(t)
+			const heavy = `{"turn":{"inputTokens":100000,"cachedInputTokens":10000,"outputTokens":10},"last":{"inputTokens":95000,"cachedInputTokens":93000,"outputTokens":10},"agy_version":2,"model_calls":3,"input_tokens":90000,"cache_creation_input_tokens":0,"cache_read_input_tokens":10000,"output_tokens":10}`
+			for id := int64(1); id <= 2; id++ {
+				x := chatTurn(t, db, scope, p, id, "topic question")
+				x.Backend = engine
+				x.LastUsage = []byte(heavy)
+				ensure(t, db.Finish(x, "verified answer", []byte(heavy), true))
+				d, err := db.TakeDelivery()
+				ensure(t, err)
+				ensure(t, db.CompleteDelivery(d, id+20, false))
+			}
+			q := chatTurn(t, db, scope, p, 3, "대한민국에서 가장 높은 산은 어디야?")
+			q.Backend = engine
+			q.Resume = true
+			q.Thread = "thread"
+			_, err := db.db.Exec("UPDATE context_samples SET completed=unixepoch()-1200")
+			ensure(t, err)
+			for _, sql := range []string{
+				"UPDATE context_samples SET completed=unixepoch()-10",
+				"DELETE FROM context_samples WHERE seq=1",
+				"UPDATE usage SET stats='{}' WHERE seq=1",
+				"UPDATE context_samples SET compacted=1 WHERE seq=1",
+				"UPDATE context_samples SET last_input=26000 WHERE seq=2",
+				"UPDATE outbox SET state='pending' WHERE seq=1",
+				"UPDATE confirmed_turns SET backend='other' WHERE seq=1",
+				"INSERT INTO chat_flags(seq) VALUES(3)",
+				"UPDATE usage SET stats=replace(stats,'90000','500') WHERE seq=1",
+			} {
+				if engine == "codex" && strings.Contains(sql, "replace") {
+					sql = "UPDATE usage SET stats=replace(stats,'100000','11000') WHERE seq=1"
+				}
+				_, err = db.db.Exec("SAVEPOINT step;" + sql)
+				ensure(t, err)
+				v := q
+				ensure(t, db.PrepareSegment(&v))
+				if !v.Resume || v.Bridge != "" {
+					t.Fatal("unsafe short window", sql)
+				}
+				_, err = db.db.Exec("ROLLBACK TO step; RELEASE step")
+				ensure(t, err)
+			}
+			v := q
+			v.Text = "그 얘기 이어서 작업해줘"
+			ensure(t, db.PrepareSegment(&v))
+			if !v.Resume {
+				t.Fatal("continuation lost")
+			}
+			for _, adj := range []Turn{{Followup: true}, {Recovery: true}, {FileID: "photo"}, {Merged: []int64{4}}} {
+				adj.Text = q.Text
+				if independent(adj) {
+					t.Fatal("related request detached")
+				}
+			}
+			_, err = db.db.Exec("SAVEPOINT holdoff;INSERT INTO turn_metrics VALUES(1,'pressure',1,500,1); UPDATE inbox SET created=unixepoch()-7200 WHERE seq=1")
+			ensure(t, err)
+			var now int64
+			ensure(t, db.db.QueryRow("SELECT unixepoch()").Scan(&now))
+			probe := Turn{Backend: engine, Native: q.Native, Scope: scope, Segment: Segment{floor: 1}}
+			if db.repeatedCost(probe, 2, now, now-1200, 90000, []byte(heavy)) {
+				t.Fatal("correction backoff ignored")
+			}
+			_, err = db.db.Exec("UPDATE turn_metrics SET corrected=0 WHERE seq=1")
+			ensure(t, err)
+			if !db.repeatedCost(probe, 2, now, now-1200, 90000, []byte(heavy)) {
+				t.Fatal("unnecessary backoff")
+			}
+			_, err = db.db.Exec("UPDATE inbox SET created=unixepoch()-1800 WHERE seq=1")
+			ensure(t, err)
+			if db.repeatedCost(probe, 2, now, now-1200, 90000, []byte(heavy)) {
+				t.Fatal("handoffs too frequent")
+			}
+			_, err = db.db.Exec("ROLLBACK TO holdoff;RELEASE holdoff")
+			ensure(t, err)
+			ensure(t, db.PrepareSegment(&q))
+			if q.Resume || !strings.Contains(q.Bridge, "verified answer") {
+				t.Fatal("repeated cost ignored")
+			}
+		})
 	}
 }

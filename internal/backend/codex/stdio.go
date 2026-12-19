@@ -224,7 +224,7 @@ func (s *Stream) open(ctx context.Context) error {
 	cfg := obj{
 		"web_search":                                "disabled",
 		"features":                                  obj{"memories": false},
-		"tool_output_token_limit":                   2400,
+		"tool_output_token_limit":                   1800,
 		"model_auto_compact_token_limit_scope":      "total",
 		"model_post_turn_compact_threshold_percent": backend.CompactPercent,
 	}

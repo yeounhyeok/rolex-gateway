@@ -54,13 +54,13 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(args[args.index('--tools')+1],'')
             self.assertNotIn('API_SERVER_KEY',env)
             self.assertEqual(env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'],'278048')
-            self.assertEqual(env['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'],'75')
+            self.assertEqual(env['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'],'80')
             list(api.generate(dict(provider='openai-codex',model='allowed'),[],{}))
             args=f.call_args.args[0]
             self.assertIn('features.shell_tool=false',args)
             self.assertIn('features.apps=false',args)
             self.assertIn('read-only',args)
-            self.assertIn('model_auto_compact_token_limit=193536',args)
+            self.assertIn('model_auto_compact_token_limit=206438',args)
 
     def test_codex_windows(self):
         from tempfile import TemporaryDirectory
@@ -70,10 +70,11 @@ class ChatTests(unittest.TestCase):
             path.write_text(json.dumps(dict(models=[
                 dict(slug='long',effective_context_window_percent=95,context_window=1000000),
                 dict(slug='short',effective_context_window_percent=95,context_window=100000)])))
-            for key,raw,limit in [('long',271630,193536),('short',100000,71250),('unknown',258048,193536)]:
+            for key,raw,limit in [('long',271630,206438),('short',100000,76000),('unknown',258048,206438)]:
                 options=api.codex_limits(key)
                 self.assertIn(f'model_context_window={raw}',options)
                 self.assertIn(f'model_auto_compact_token_limit={limit}',options)
+                self.assertIn('model_post_turn_compact_threshold_percent=80',options)
 
     def test_upstream_boundaries(self):
         with patch.object(api.requests,'post') as post:

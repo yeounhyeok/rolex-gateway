@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"rolex/internal/backend"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,6 +44,20 @@ func privateValue(path string) ([]byte, error) {
 	return raw, nil
 }
 
+type quotaThrottle struct{ wait time.Duration }
+
+func (quotaThrottle) Error() string { return "Claude quota lookup throttled" }
+
+func retryDelay(header string, now time.Time) time.Duration {
+	if sec, err := strconv.ParseUint(header, 10, 32); err == nil {
+		return time.Duration(sec) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil && at.After(now) {
+		return at.Sub(now)
+	}
+	return 0
+}
+
 // No redirects, custom endpoints, credentials in URLs or logged response bodies.
 func metadata(ctx context.Context, path string, headers map[string]string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com"+path, nil)
@@ -60,6 +75,9 @@ func metadata(ctx context.Context, path string, headers map[string]string, out a
 		return ErrAccount
 	}
 	defer resp.Body.Close()
+	if path == "/api/oauth/usage" && resp.StatusCode == http.StatusTooManyRequests {
+		return quotaThrottle{retryDelay(resp.Header.Get("Retry-After"), time.Now())}
+	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) != nil {
 		return ErrAccount
 	}
@@ -178,6 +196,52 @@ func (l Limits) load(now time.Time) backend.Load {
 type UsageCache struct {
 	mu     sync.RWMutex
 	values map[Identity]Limits
+	checks map[Identity]quotaCheck
+}
+
+type quotaCheck struct {
+	observed, retry     time.Time
+	backoff             time.Duration
+	cached, unavailable bool
+}
+
+// A short outage must not erase a known cap. Normal readings expire
+// independently of the reset boundaries checked by window.percent.
+func (u *UsageCache) current(id Identity, now time.Time) Limits {
+	l, c := u.values[id], u.checks[id]
+	if !c.observed.IsZero() && now.Sub(c.observed) >= 10*time.Minute {
+		for _, w := range []*window{&l.Session, &l.Week} {
+			if value, ok := w.percent(now); !ok || value < 100 || w.ResetsAt == nil {
+				*w = window{}
+			}
+		}
+	}
+	return l
+}
+
+func (u *UsageCache) update(id Identity, now time.Time, next Limits, verified bool, err error) {
+	if u.values == nil {
+		u.values = make(map[Identity]Limits)
+	}
+	if u.checks == nil {
+		u.checks = make(map[Identity]quotaCheck)
+	}
+	c := u.checks[id]
+	switch {
+	case !verified:
+		delete(u.values, id)
+		c = quotaCheck{unavailable: true}
+	case err == nil:
+		u.values[id] = next
+		c = quotaCheck{observed: now}
+	default:
+		c.cached, c.unavailable = true, false
+		if throttle, ok := err.(quotaThrottle); ok {
+			c.backoff = min(16*time.Minute, max(4*time.Minute, c.backoff*2))
+			c.retry = now.Add(max(c.backoff, throttle.wait))
+		}
+	}
+	u.checks[id] = c
 }
 
 // Compare both accounts at one instant, even across a concurrent refresh.
@@ -185,7 +249,12 @@ func (u *UsageCache) Snapshot(ids [2]Identity) [2]backend.Load {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	now := time.Now()
-	return [2]backend.Load{u.values[ids[0]].load(now), u.values[ids[1]].load(now)}
+	var loads [2]backend.Load
+	for i, id := range ids {
+		loads[i] = u.current(id, now).load(now)
+		loads[i].Unavailable = u.checks[id].unavailable
+	}
+	return loads
 }
 
 func (u *UsageCache) Summary(ids [2]Identity) string {
@@ -200,17 +269,32 @@ func (u *UsageCache) Summary(ids [2]Identity) string {
 	}
 	var lines []string
 	for i, id := range ids {
-		l := u.values[id]
-		lines = append(lines, fmt.Sprintf("Claude %d · 5시간 %s · 주간 %s", i+1, format(l.Session), format(l.Week)))
+		l, c := u.current(id, now), u.checks[id]
+		suffix := ""
+		if c.unavailable {
+			suffix = " · 로그인 확인 필요"
+		} else if c.cached && l.load(now).Known {
+			suffix = fmt.Sprintf(" · %d분 전 조회", int(now.Sub(c.observed).Minutes()))
+		} else if c.retry.After(now) {
+			suffix = " · 조회 대기"
+		}
+		lines = append(lines, fmt.Sprintf("Claude %d · 5시간 %s · 주간 %s%s", i+1, format(l.Session), format(l.Week), suffix))
 	}
 	return strings.Join(lines, "\n")
 }
 
 // Read only the current access token for the enrolled CLI. The CLI alone
-// owns refresh, storage and sign-in. A failed refresh clears stale readings.
+// owns refresh, storage and sign-in. Back off separately for each login.
 func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 	var wg sync.WaitGroup
 	var next [2]Limits
+	var verified, skip [2]bool
+	var failures [2]error
+	u.mu.RLock()
+	for i, id := range p.IDs {
+		skip[i] = time.Now().Before(u.checks[id].retry)
+	}
+	u.mu.RUnlock()
 	for i, c := range p.profiles {
 		wg.Add(1)
 		go func() {
@@ -222,19 +306,25 @@ func (p Pair) RefreshUsage(ctx context.Context, u *UsageCache) {
 			if fp, e := st.identity(c.Home); e != nil || fp != p.IDs[i].Fingerprint {
 				return
 			}
+			verified[i] = true
+			if skip[i] {
+				return
+			}
 			raw, e := privateValue(filepath.Join(c.Home, ".claude", ".credentials.json"))
 			var doc struct{ ClaudeAiOauth struct{ AccessToken string } }
 			if e != nil || json.Unmarshal(raw, &doc) != nil || doc.ClaudeAiOauth.AccessToken == "" {
+				failures[i] = ErrAccount
 				return
 			}
-			var v Limits
-			if metadata(ctx, "/api/oauth/usage", map[string]string{"Authorization": "Bearer " + doc.ClaudeAiOauth.AccessToken, "anthropic-beta": "oauth-2025-04-20"}, &v) == nil {
-				next[i] = v
-			}
+			failures[i] = metadata(ctx, "/api/oauth/usage", map[string]string{"Authorization": "Bearer " + doc.ClaudeAiOauth.AccessToken, "anthropic-beta": "oauth-2025-04-20"}, &next[i])
 		}()
 	}
 	wg.Wait()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.values = map[Identity]Limits{p.IDs[0]: next[0], p.IDs[1]: next[1]}
+	for i, id := range p.IDs {
+		if !skip[i] || !verified[i] {
+			u.update(id, time.Now(), next[i], verified[i], failures[i])
+		}
+	}
 }

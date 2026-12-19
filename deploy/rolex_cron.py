@@ -93,7 +93,7 @@ def execute(argv, seconds, cwd, env, prompt=''):
 
 
 CONTEXT_CAP = 252 * 1024
-COMPACT_PERCENT = 75
+COMPACT_PERCENT = 80
 # Claude Code subtracts this buffer before applying the percentage.
 CLAUDE_COMPACT = dict(CLAUDE_CODE_AUTO_COMPACT_WINDOW=str(CONTEXT_CAP + 20_000),
                       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=str(COMPACT_PERCENT))
@@ -111,6 +111,10 @@ def account_order():
         slots = data['slots']
         if (isinstance(slots, list) and len(slots) <= 2 and all(s in default for s in slots)
                 and len(set(slots)) == len(slots) and 0 < data['expires'] - time.time() <= 150):
+            if len(slots) == 2 and data.get('rotate') is True:
+                with contextlib.suppress(OSError, ValueError):
+                    if (ROOT/'claude-last-worker').read_text() == slots[0]:
+                        slots.reverse()
             return tuple(slots)
     except (KeyError, OSError, ValueError, TypeError):
         pass
@@ -131,6 +135,9 @@ def account():
                     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue
+                # Remember the actual lease, not the two-minute polling order.
+                with contextlib.suppress(OSError):
+                    write(ROOT/'claude-last-worker', slot)
                 yield base
                 return
         time.sleep(3)
@@ -148,7 +155,7 @@ def agent(job, observation):
         env = environment()
         env.update(CLAUDE_CONFIG_DIR=str(base / '.claude'), DISABLE_AUTOUPDATER='1',
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1',
-                   BASH_MAX_OUTPUT_LENGTH='8000', **CLAUDE_COMPACT)
+                   BASH_MAX_OUTPUT_LENGTH='6000', **CLAUDE_COMPACT)
         args = [str(HOME / '.local/bin/claude'), '-p', '--model', job.get('model') or 'claude-sonnet-5-5',
                 '--effort', job.get('effort') or 'high',
                 '--max-turns', '35', '--no-session-persistence', '--strict-mcp-config',

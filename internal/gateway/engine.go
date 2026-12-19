@@ -490,6 +490,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		}
 	}
 	t.Tools = toolCount > 0
+	t.ToolEvents, t.ElapsedMS = toolCount, elapsed
 	e = g.db.Finish(t, result.Text, result.Usage, confirmed)
 	if e != nil {
 		t.Export = ""

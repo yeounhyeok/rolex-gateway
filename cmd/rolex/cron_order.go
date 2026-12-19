@@ -26,7 +26,8 @@ func writeCronOrder(root string, ids [2]claude.Identity, loads [2]backend.Load) 
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(map[string]any{"slots": slots, "expires": time.Now().Add(150 * time.Second).Unix()})
+	rotate := len(slots) == 2 && !loads[0].PreferTo(loads[1]) && !loads[1].PreferTo(loads[0])
+	err = json.NewEncoder(f).Encode(map[string]any{"slots": slots, "rotate": rotate, "expires": time.Now().Add(150 * time.Second).Unix()})
 	closeErr := f.Close()
 	if err != nil {
 		return err

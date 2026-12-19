@@ -26,7 +26,7 @@ python3 -B ~/.rolex/health.py --cron --history
 
 - Telegram 수신·표시·폴링은 `cmd/rolex`와 `internal/tgwire`, 버튼·세션·컨텍스트 조립은 `internal/gateway`, 실행기별 사용량은 `internal/backend`, 기록·인계는 `internal/store`에서 좁혀 가세요. 변경 전 실패 조건을 재현하고 해당 패키지에 회귀 테스트를 추가하세요.
 - 운영 지침과 스킬은 다음 요청에서 반영됩니다. 배포 원본 `deploy/rolex_ops.md`와 `deploy/rolex_ops_runtime.md`는 각각 설치본 `SKILL.md`와 `references/runtime.md`에 대응합니다. 지침만 고칠 때는 원본과 설치본을 맞추고 재시작 없이 확인하세요.
-- 모델·토큰 집계, 지연, 작업 인계와 복구는 [운영 점검](references/runtime.md)에서 해당 절만 읽으세요. 셸에서는 `~/.rolex/skills/devops/rolex-ops/references/runtime.md`입니다.
+- 토큰 효율과 Claude 구독별 사용량은 `~/.rolex/usage --watch`로 먼저 확인하세요. 모델·계정 배정, 지연, 작업 인계와 복구는 [운영 점검](references/runtime.md)에서 해당 절만 읽으세요. 셸에서는 `~/.rolex/skills/devops/rolex-ops/references/runtime.md`입니다.
 - `go test -count=1 ./internal/gateway -run '대상테스트'`처럼 먼저 좁게 확인하세요. 동시성 변경은 관련 패키지에 `-race`도 실행하세요. 실제 계정과 모델 호출은 필요할 때만 별도 세션에서 확인하고, 테스트를 위해 운영 메시지를 재전송하지 마세요.
 
 ## 운영 반영

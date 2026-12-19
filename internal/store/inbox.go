@@ -49,6 +49,8 @@ type Turn struct {
 	ContextWindow          int64
 	Failure                string
 	Compacted              bool
+	ToolEvents             int
+	ElapsedMS              int64
 	Backend, Model, Thread string // Thread is the Codex thread or Antigravity conversation
 	PromptHash             string // guide digest the Antigravity conversation already holds
 	LocalOnly              bool
