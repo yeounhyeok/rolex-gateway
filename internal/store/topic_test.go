@@ -129,3 +129,56 @@ func TestTopicBudgetAndReuse(t *testing.T) {
 		t.Fatal("dedup crossed backends")
 	}
 }
+
+func TestBotTurnChainResets(t *testing.T) {
+	db, e := Open(t.TempDir() + "/db")
+	ensure(t, e)
+	defer db.Close()
+	peers := map[int64]bool{45: true}
+	scope := telegram.Scope{Bot: "test_bot", Chat: -10, Kind: "topic", Thread: 3, Sender: 45}
+	key, _ := json.Marshal(scope)
+	now := time.Now().Unix()
+	turn := func(seq, ago int64) {
+		_, e := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state,created) VALUES(?,?,?,?,0,'','x',?,'done',?)`,
+			seq, scope.Bot, seq, string(key), seq, now-ago)
+		ensure(t, e)
+	}
+	allowed := func() bool {
+		ok, e := db.BotTurnAllowed(scope, peers)
+		ensure(t, e)
+		return ok
+	}
+	turn(1, 300)
+	turn(2, 200)
+	turn(3, 100)
+	if allowed() {
+		t.Fatal("three recent peer turns must stop the chain")
+	}
+	ensure(t, db.Observe(-10, 3, 50, now-50, 0, "봇 용봇 @peer", "bot line"))
+	ensure(t, db.Observe(-10, 3, 51, now-40, 0, "ROLEX", "answer"))
+	if allowed() {
+		t.Fatal("bot and ROLEX lines are not a human break")
+	}
+	ensure(t, db.Observe(-10, 4, 52, now-30, 0, "지용", "other topic"))
+	if allowed() {
+		t.Fatal("a human line in another topic must not reset")
+	}
+	ensure(t, db.Observe(-10, 3, 53, now-30, 0, "지용", "언제 끝나"))
+	if !allowed() {
+		t.Fatal("a human line after the peer turns must reset the chain")
+	}
+	turn(4, 20)
+	if allowed() {
+		t.Fatal("same peer within 25 seconds")
+	}
+	db2, e := Open(t.TempDir() + "/db")
+	ensure(t, e)
+	defer db2.Close()
+	db = db2
+	turn(1, 9000)
+	turn(2, 8000)
+	turn(3, 7000)
+	if !allowed() {
+		t.Fatal("peer turns hours ago are not a live loop")
+	}
+}

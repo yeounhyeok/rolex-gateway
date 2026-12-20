@@ -68,13 +68,16 @@ func (s *Store) ResearchSeen(id int64) (bool, error) {
 
 // Only the serialized Telegram intake calls this. Bound autonomous chains
 // across senders and restarts, even when two bots keep tagging each other.
+// A chain is only consecutive peer turns that are recent and have no human
+// line in the topic after them; a peer report hours later is a new turn.
 func (s *Store) BotTurnAllowed(scope telegram.Scope, peers map[int64]bool) (bool, error) {
 	if !peers[scope.Sender] || scope.Kind != "topic" {
 		return false, nil
 	}
-	rows, err := s.db.Query(`SELECT json_extract(scope,'$.Sender'),unixepoch()-created FROM inbox
-	WHERE bot=? AND json_extract(nullif(scope,''),'$.Chat')=? AND json_extract(nullif(scope,''),'$.Thread')=?
-	ORDER BY seq DESC LIMIT 3`, scope.Bot, scope.Chat, scope.Thread)
+	rows, err := s.db.Query(`SELECT json_extract(i.scope,'$.Sender'),unixepoch()-i.created,EXISTS(SELECT 1 FROM topic_lines t
+	WHERE t.chat=? AND t.thread=? AND t.stamp>i.created AND t.speaker<>'ROLEX' AND t.speaker NOT LIKE '봇 %') FROM inbox i
+	WHERE i.bot=? AND json_extract(nullif(i.scope,''),'$.Chat')=? AND json_extract(nullif(i.scope,''),'$.Thread')=?
+	ORDER BY i.seq DESC LIMIT 3`, scope.Chat, scope.Thread, scope.Bot, scope.Chat, scope.Thread)
 	if err != nil {
 		return false, err
 	}
@@ -82,7 +85,8 @@ func (s *Store) BotTurnAllowed(scope telegram.Scope, peers map[int64]bool) (bool
 	count := 0
 	for rows.Next() {
 		var id, age int64
-		if err = rows.Scan(&id, &age); err != nil {
+		var human bool
+		if err = rows.Scan(&id, &age, &human); err != nil {
 			return false, err
 		}
 		if !peers[id] {
@@ -91,10 +95,16 @@ func (s *Store) BotTurnAllowed(scope telegram.Scope, peers map[int64]bool) (bool
 		if age < 8 || id == scope.Sender && age < 25 {
 			return false, nil
 		}
+		if human || age > botChainWindow {
+			break
+		}
 		count++
 	}
 	return count < 3, rows.Err()
 }
+
+// Peer turns older than this no longer belong to the current exchange.
+const botChainWindow = 30 * 60
 
 const RestartMessage = "🟢 ROLEX 시스템 · 재시작 완료\n텔레그램 수신 정상 · 대화 유지"
 
