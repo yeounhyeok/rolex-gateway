@@ -182,3 +182,30 @@ func TestBotTurnChainResets(t *testing.T) {
 		t.Fatal("peer turns hours ago are not a live loop")
 	}
 }
+
+func TestObservedMedia(t *testing.T) {
+	db, e := Open(t.TempDir() + "/db")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	now := time.Now().Unix()
+	ensure(t, db.ObserveMedia(-10, 3, 5, now, 7, "first", "file.pptx", "a.pptx"))
+	ensure(t, db.ObserveMedia(-10, 3, 8, now, 7, "second", "image", ""))
+	ensure(t, db.ObserveMedia(-10, 3, 9, now, 8, "other", "image", ""))
+	ensure(t, db.ObserveMedia(-10, 3, 2, now-3*86400*30, 7, "stale", "image", ""))
+	ensure(t, db.ObserveMedia(10, 3, 11, now, 7, "dm", "image", ""))
+	id, _, _, mid, ok, err := db.RecentMedia(-10, 3, 100, 7, now-60)
+	if err != nil || !ok || id != "second" || mid != 8 {
+		t.Fatal(id, mid, ok, err)
+	}
+	if id, _, _, _, ok, _ = db.RecentMedia(-10, 3, 8, 7, now-60); !ok || id != "first" {
+		t.Fatal("must stay before the asking message", id)
+	}
+	if _, _, _, _, ok, _ = db.RecentMedia(-10, 3, 100, 7, now+60); ok {
+		t.Fatal("window")
+	}
+	if _, _, _, _, ok, _ = db.RecentMedia(10, 3, 100, 7, now-60); ok {
+		t.Fatal("direct chats are not kept")
+	}
+}

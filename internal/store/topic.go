@@ -49,6 +49,44 @@ func (s *Store) Observe(chat, thread, mid, stamp, reply int64, speaker, body str
 	return tx.Commit()
 }
 
+// ObserveMedia keeps a file reference for the same retention as the room text.
+func (s *Store) ObserveMedia(chat, thread, mid, stamp, uid int64, fileID, kind, name string) error {
+	if chat >= 0 || thread < 1 || mid < 1 || stamp <= 0 || fileID == "" || len(fileID) > 512 {
+		return nil
+	}
+	if r := []rune(name); len(r) > 200 {
+		name = string(r[:200])
+	}
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec(`INSERT INTO topic_media(chat,thread,mid,stamp,uid,file_id,kind,name) VALUES(?,?,?,?,?,?,?,?)
+ ON CONFLICT(chat,thread,mid) DO UPDATE SET file_id=excluded.file_id,kind=excluded.kind,name=excluded.name`, chat, thread, mid, stamp, uid, fileID, kind, name); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("DELETE FROM topic_media WHERE stamp<unixepoch()-2592000"); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(`DELETE FROM topic_media WHERE chat=? AND thread=? AND mid <=
+ (SELECT mid FROM topic_media WHERE chat=? AND thread=? ORDER BY mid DESC LIMIT 1 OFFSET 200)`, chat, thread, chat, thread); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+// RecentMedia returns the sender's latest shared file before mid within window
+// seconds, so "이거야" without a reply still finds the file just posted.
+func (s *Store) RecentMedia(chat, thread, before, uid, since int64) (fileID, kind, name string, mid int64, found bool, err error) {
+	err = s.db.QueryRow(`SELECT file_id,kind,name,mid FROM topic_media WHERE chat=? AND thread=? AND mid<? AND uid=? AND stamp>=?
+ ORDER BY mid DESC LIMIT 1`, chat, thread, before, uid, since).Scan(&fileID, &kind, &name, &mid)
+	if err == sql.ErrNoRows {
+		return "", "", "", 0, false, nil
+	}
+	return fileID, kind, name, mid, err == nil, err
+}
+
 // An edit can add a missed tag, but can never execute an accepted request twice.
 func (s *Store) AlreadyAddressed(chat, mid int64) (bool, error) {
 	var seen bool

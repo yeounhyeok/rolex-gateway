@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -67,4 +68,76 @@ func (m *Message) Media() (*File, string) {
 		return d, "file.bin"
 	}
 	return nil, ""
+}
+
+// ForwardLabel names the original author of a forwarded message, or "" when
+// the message is not forwarded. Hidden senders still carry a display name.
+func (m *Message) ForwardLabel() string {
+	if len(m.ForwardOrigin) == 0 || string(m.ForwardOrigin) == "null" {
+		return ""
+	}
+	var o struct {
+		Type       string `json:"type"`
+		SenderName string `json:"sender_user_name"`
+		User       *User  `json:"sender_user"`
+		Chat       *struct {
+			Title    string `json:"title"`
+			Username string `json:"username"`
+		} `json:"chat"`
+		SenderChat *struct {
+			Title    string `json:"title"`
+			Username string `json:"username"`
+		} `json:"sender_chat"`
+	}
+	if json.Unmarshal(m.ForwardOrigin, &o) != nil {
+		return "출처 불명"
+	}
+	label := strings.TrimSpace(o.SenderName)
+	if o.User != nil {
+		label = strings.TrimSpace(o.User.FirstName)
+		if o.User.Username != "" {
+			label += " @" + o.User.Username
+		}
+	}
+	for _, c := range []*struct {
+		Title    string `json:"title"`
+		Username string `json:"username"`
+	}{o.Chat, o.SenderChat} {
+		if label == "" && c != nil {
+			label = strings.TrimSpace(c.Title)
+			if label == "" && c.Username != "" {
+				label = "@" + c.Username
+			}
+		}
+	}
+	if label == "" {
+		return "출처 불명"
+	}
+	return label
+}
+
+var mediaLabel = map[string]string{"voice": "음성", "audio": "오디오", "video": "영상", "image": "이미지"}
+
+// Describe is a one-line, model-readable marker for text-less or forwarded
+// messages, so the room history shows that something was shared.
+func (m *Message) Describe() string {
+	var parts []string
+	if from := m.ForwardLabel(); from != "" {
+		parts = append(parts, "[전달됨 · 원출처 "+from+"]")
+	}
+	if file, kind := m.Media(); file != nil {
+		label := mediaLabel[kind]
+		if label == "" {
+			label = "파일"
+		}
+		name := strings.TrimSpace(file.Name)
+		if m.Sticker != nil {
+			label, name = "스티커", ""
+		}
+		if name != "" {
+			label += " " + name
+		}
+		parts = append(parts, "[첨부: "+label+"]")
+	}
+	return strings.Join(parts, " ")
 }

@@ -1,6 +1,9 @@
 package telegram
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestAdmission(t *testing.T) {
 	rule := Rule{Profile: "shared", Access: "read", Workspace: "w", Members: true, Admins: map[int64]bool{42: true}}
@@ -46,5 +49,18 @@ func TestAdmission(t *testing.T) {
 	m.Chat.ID = -30
 	if _, e = p.Admit(u); e == nil {
 		t.Fatal("unknown chat")
+	}
+}
+
+func TestDescribeForwardedFile(t *testing.T) {
+	var m Message
+	if err := json.Unmarshal([]byte(`{"document":{"file_id":"d","file_name":"a.pptx"},"forward_origin":{"type":"user","sender_user":{"first_name":"민","username":"min"}}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Describe(); got != "[전달됨 · 원출처 민 @min] [첨부: 파일 a.pptx]" {
+		t.Fatal(got)
+	}
+	if (&Message{}).Describe() != "" {
+		t.Fatal("plain message")
 	}
 }

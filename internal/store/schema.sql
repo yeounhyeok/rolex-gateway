@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS topic_lines(
  speaker TEXT NOT NULL,body TEXT NOT NULL,reply INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(chat,thread,mid)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS topic_expiry ON topic_lines(stamp);
+-- File references shared in a research room, so a later tag can reattach them.
+CREATE TABLE IF NOT EXISTS topic_media(
+ chat INTEGER NOT NULL,thread INTEGER NOT NULL,mid INTEGER NOT NULL,stamp INTEGER NOT NULL,
+ uid INTEGER NOT NULL,file_id TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(chat,thread,mid)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS topic_media_expiry ON topic_media(stamp);
 
 -- Small, content-free observations. The scope and delivery state live on the original turn.
 CREATE TABLE IF NOT EXISTS plan_samples(
