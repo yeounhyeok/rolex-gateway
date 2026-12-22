@@ -18,7 +18,7 @@ func selection(db querier, s telegram.Scope, anchor int64, onlyDefault bool) (Se
 	var inherit bool
 	if !onlyDefault {
 		err := db.QueryRow(`SELECT backend,model,coalesce(effort,''),coalesce(inherit,0) FROM route_changes LEFT JOIN route_options USING(seq)
- WHERE scope=? AND seq<=? ORDER BY seq DESC LIMIT 1`, s.Key(), anchor).Scan(&v.Backend, &v.Model, &v.Effort, &inherit)
+ WHERE scope=? AND seq<=? ORDER BY seq DESC LIMIT 1`, s.SessionKey(), anchor).Scan(&v.Backend, &v.Model, &v.Effort, &inherit)
 		if err != sql.ErrNoRows && (!inherit || err != nil) {
 			return v, err
 		}
@@ -40,7 +40,7 @@ func (s *Store) Route(scope telegram.Scope, engine string) (name, model string, 
 		v, e := s.Selection(scope, false)
 		return v.Backend, v.Model, e
 	}
-	err = s.db.QueryRow("SELECT backend,model FROM route_changes WHERE scope=? AND (?='' OR backend=?) ORDER BY seq DESC LIMIT 1", scope.Key(), engine, engine).Scan(&name, &model)
+	err = s.db.QueryRow("SELECT backend,model FROM route_changes WHERE scope=? AND (?='' OR backend=?) ORDER BY seq DESC LIMIT 1", scope.SessionKey(), engine, engine).Scan(&name, &model)
 	if err == sql.ErrNoRows {
 		return "", "", nil
 	}
@@ -99,8 +99,8 @@ func (s *Store) BindCodex(t Turn, id string) error {
 		return s.bindSegment(t, id)
 	}
 	r, e := s.db.Exec(`INSERT INTO codex_threads(native,thread,identity_hash)
- SELECT b.native,?,? FROM bindings b JOIN inbox i USING(scope,job)
- WHERE i.seq=? AND i.state='running' AND b.scope=? AND b.job=? AND b.native=?`, id, t.IdentityHash, t.Seq, t.Scope.Key(), t.Job, t.Native)
+ SELECT b.native,?,? FROM bindings b JOIN inbox i ON i.session=b.scope AND i.job=b.job
+ WHERE i.seq=? AND i.state='running' AND b.scope=? AND b.job=? AND b.native=?`, id, t.IdentityHash, t.Seq, t.Scope.SessionKey(), t.Job, t.Native)
 	if e != nil {
 		return e
 	}
@@ -141,10 +141,10 @@ func (s *Store) BindAgy(t Turn, conversation, promptHash string) error {
 		return s.bindSegment(t, conversation)
 	}
 	r, e := s.db.Exec(`INSERT INTO agy_conversations(native,conversation,identity_hash,prompt_hash)
- SELECT b.native,?,?,? FROM bindings b JOIN inbox i USING(scope,job)
+ SELECT b.native,?,?,? FROM bindings b JOIN inbox i ON i.session=b.scope AND i.job=b.job
  WHERE i.seq=? AND i.state='running' AND b.scope=? AND b.job=? AND b.native=?
  ON CONFLICT(native) DO UPDATE SET prompt_hash=CASE WHEN excluded.prompt_hash<>'' THEN excluded.prompt_hash ELSE prompt_hash END
- WHERE conversation=excluded.conversation AND identity_hash=excluded.identity_hash`, conversation, t.IdentityHash, promptHash, t.Seq, t.Scope.Key(), t.Job, t.Native)
+ WHERE conversation=excluded.conversation AND identity_hash=excluded.identity_hash`, conversation, t.IdentityHash, promptHash, t.Seq, t.Scope.SessionKey(), t.Job, t.Native)
 	if e != nil {
 		return e
 	}
@@ -158,10 +158,10 @@ func (s *Store) BindAgy(t Turn, conversation, promptHash string) error {
 // from timestamps or from an unrelated destination.
 func (s *Store) SeedHandoff() error {
 	_, e := s.db.Exec(`INSERT OR IGNORE INTO confirmed_turns(seq,native,backend)
- SELECT i.seq,b.native,'claude' FROM bindings b JOIN inbox i ON i.scope=b.scope AND i.job=b.job JOIN outbox o ON i.seq=o.seq
+ SELECT i.seq,b.native,'claude' FROM bindings b JOIN inbox i ON i.session=b.scope AND i.job=b.job JOIN outbox o ON i.seq=o.seq
  WHERE b.job=0 AND b.opened=1 AND i.cmd='' AND i.state='done' AND o.state='sent'
  AND NOT EXISTS(SELECT 1 FROM confirmed_turns c WHERE c.native=b.native)
- AND i.seq=(SELECT max(seq) FROM inbox x WHERE x.scope=b.scope AND x.job=0 AND x.state='done' AND x.cmd in ('','/new','/skill'))`)
+ AND i.seq=(SELECT max(seq) FROM inbox x WHERE x.session=b.scope AND x.job=0 AND x.state='done' AND x.cmd in ('','/new','/skill'))`)
 	return e
 }
 
@@ -183,7 +183,7 @@ func (s *Store) MenuCommand(scope telegram.Scope, seq, mid int64) (string, error
  WHERE i.seq=? AND i.scope=? AND i.cmd IN ('/model','/backend','/default','/reasoning') AND i.body='' AND i.state='done'
  AND o.state='sent' AND o.sent_id=? AND i.created>=unixepoch()-1800
  AND NOT EXISTS(SELECT 1 FROM route_options WHERE default_for=? AND seq>i.seq)
- AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.seq>i.seq AND n.cmd IN ('/model','/backend','/default','/reasoning','/new'))`, seq, scope.Key(), mid, defaultKey(scope)).Scan(&cmd)
+ AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.session=i.session AND n.seq>i.seq AND n.cmd IN ('/model','/backend','/default','/reasoning','/new'))`, seq, scope.Key(), mid, defaultKey(scope)).Scan(&cmd)
 	if e == sql.ErrNoRows {
 		return "", telegram.Denied
 	}

@@ -60,11 +60,11 @@ func progressReply(tx *sql.Tx, scope telegram.Scope, seq, target int64, activity
  coalesce(p.mode,''),coalesce(p.step,0),coalesce(p.attempts,0),coalesce(p.notify,0),coalesce(m.title,''),coalesce(m.estimate,0),
  CASE WHEN b.seq IS NULL THEN i.body ELSE a.body END
  FROM inbox i LEFT JOIN background b USING(seq)
- LEFT JOIN inbox a ON a.seq=b.anchor AND a.scope=i.scope
+ LEFT JOIN inbox a ON a.seq=b.anchor AND a.session=i.session
  LEFT JOIN background_policy p ON p.seq=i.seq LEFT JOIN background_meta m ON m.seq=i.seq
- WHERE i.scope=? AND i.seq<? AND i.state IN ('running','queued','background')
+ WHERE i.session=? AND i.seq<? AND i.state IN ('running','queued','background')
  AND i.cmd IN ('','/job','/continue','/skill') AND (?=0 OR i.seq=? OR i.job=? OR b.parent=? OR b.anchor=?)
- ORDER BY i.state='queued',i.seq DESC LIMIT 8`, scope.Key(), seq, target, target, target, target, target)
+ ORDER BY i.state='queued',i.seq DESC LIMIT 8`, scope.SessionKey(), seq, target, target, target, target, target)
 	if err != nil {
 		return "", err
 	}
@@ -169,7 +169,7 @@ func progressReply(tx *sql.Tx, scope telegram.Scope, seq, target int64, activity
 	if target != 0 {
 		var id int64
 		var state string
-		err = tx.QueryRow(`SELECT seq,state FROM inbox WHERE scope=? AND seq<? AND (job=? OR seq=?) AND cmd IN ('','/job','/continue','/skill') ORDER BY seq DESC LIMIT 1`, scope.Key(), seq, target, target).Scan(&id, &state)
+		err = tx.QueryRow(`SELECT seq,state FROM inbox WHERE session=? AND seq<? AND (job=? OR seq=?) AND cmd IN ('','/job','/continue','/skill') ORDER BY seq DESC LIMIT 1`, scope.SessionKey(), seq, target, target).Scan(&id, &state)
 		if err == sql.ErrNoRows {
 			return "이 대화에서 조회 가능한 작업이 없습니다.", nil
 		}

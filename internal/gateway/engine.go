@@ -110,7 +110,7 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if g.admit != nil && !g.admit(in.Scope) {
 		return store.Action{}, telegram.Denied
 	}
-	if g.yolo && in.Command == "" && !in.Wait && p.Allows(in.Scope, true) {
+	if g.yolo && in.Command == "" && !in.Wait && p.Allows(in.Scope, true) && !p.Chats[in.Scope.Chat].PeerBots[in.Scope.Sender] {
 		in.Interrupt = true
 	}
 	// A direct reply to the shared bot can predate ROLEX or belong to Hermes.
@@ -160,7 +160,7 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 		in.Reply += "\nYOLO 기본 · 셸 실행 · 파일 읽기 및 수정"
 	}
 	if in.Command == "/status" && in.Reply != "" && g.yolo && in.Scope.Access == "research-owner" {
-		in.Reply += "\nResearch Library 617 · 발신자별 대화와 모델 · 로컬 노트 및 스킬 · 최종 답변 공개"
+		in.Reply += "\nResearch Library 617 · 토픽별 공용 대화와 모델 · 로컬 노트 및 스킬 · 최종 답변 공개"
 	}
 	if in.Command == "/status" && in.Reply != "" && g.harness != nil && in.Scope.Profile == "main" {
 		in.Reply += "\n로컬 자료 검색 · 기존 대화, 스킬, 홈랩 문서"
@@ -188,7 +188,7 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 		return 0, time.Time{}, time.Time{}
 	})
 	if e == nil && a.Stop {
-		if old, ok := g.active[lane{in.Scope, a.Job}]; ok && old.seq < a.Seq {
+		if old, ok := g.active[lane{in.Scope.SessionScope(), a.Job}]; ok && old.seq < a.Seq {
 			if in.Interrupt && g.live[old.seq] != nil {
 				g.live[old.seq].close("↪ 새 메시지를 반영해 이어갑니다.")
 			}
@@ -225,7 +225,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		t.Effort = g.effectiveEffort(t.Backend, t.Model, t.Effort)
 	}
 	claimed := time.Now()
-	k := lane{t.Scope, t.Job}
+	k := lane{t.Scope.SessionScope(), t.Job}
 	limit := 6 * time.Hour
 	if t.Job > 0 {
 		limit = 72 * time.Hour
@@ -363,7 +363,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 					if t.Followup {
 						t.Text = room + t.Text + "\n" + hint
 					} else {
-						t.Text = room + hint + "[현재 발신자의 요청]\n" + t.Text
+						t.Text = room + hint + "[현재 발신자의 요청]\n" + g.speakerLabel(t) + t.Text
 					}
 				}
 			}
@@ -621,6 +621,24 @@ func (g *Engine) Deliver(ctx context.Context, send Sender) error {
 	}
 	return err
 }
+func (g *Engine) speakerLabel(t store.Turn) string {
+	if !t.Scope.SharedTopic() || t.Followup {
+		return ""
+	}
+	name := g.db.SpeakerOf(t.Scope, t.Source)
+	role := "공동연구 멤버"
+	switch {
+	case g.history != nil && t.Scope.Sender == g.history.reader.Owner.Sender:
+		role = "운영자 · 여운혁 님"
+	case g.policy().Chats[t.Scope.Chat].PeerBots[t.Scope.Sender]:
+		role = "등록된 봇"
+	}
+	if name == "" {
+		return "[발신자: " + role + "]\n"
+	}
+	return "[발신자: " + name + " (" + role + ")]\n"
+}
+
 func (g *Engine) Close() {
 	g.mu.Lock()
 	for _, a := range g.active {

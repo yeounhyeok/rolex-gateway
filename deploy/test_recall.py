@@ -107,6 +107,29 @@ class SearchTest(unittest.TestCase):
             self.assertEqual([],recall.search(root,4,['서버'],automatic=True))
             self.assertTrue(recall.search(root,4,['서버']))
 
+    def test_shared_topic_session_column(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            owner = dict(Bot='hermes_rolex_bot', Profile='research-library-617', Chat=-11, Sender=42,
+                         Thread=7, Kind='topic', Access='research-owner')
+            member = dict(owner, Sender=44)
+            shared = json.dumps(dict(Bot='hermes_rolex_bot', Profile='research-library-617', Chat=-11, Sender=0,
+                                     Thread=7, Kind='topic', Access='research-owner'))
+            with sqlite3.connect(root/'rolex.db') as db:
+                db.executescript("""CREATE TABLE inbox(seq,scope,session,job,cmd,state,body);
+                   CREATE TABLE bindings(scope,job,native);
+                   CREATE TABLE confirmed_turns(seq,native);
+                   CREATE TABLE outbox(seq,state,body);
+                   CREATE TABLE chat_merges(parent,seq);""")
+                db.execute("INSERT INTO bindings VALUES(?,0,'shared-native')", (shared,))
+                db.execute("INSERT INTO inbox VALUES(1,?,?,0,'','done','owner question')", (json.dumps(owner), shared))
+                db.execute("INSERT INTO inbox VALUES(2,?,?,0,'','running','member question')", (json.dumps(member), shared))
+                db.execute("INSERT INTO confirmed_turns VALUES(1,'shared-native')")
+                db.execute("INSERT INTO outbox VALUES(1,'sent','owner answer')")
+            rows = json.loads(recall.before_turn(root, 2, 2))
+            self.assertEqual([1], [r['id'] for r in rows])
+            self.assertEqual('owner answer', json.loads(recall.delivered_turn(root, 2, 1))['answer'])
+
 
 if __name__=='__main__':
     unittest.main()

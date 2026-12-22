@@ -24,7 +24,7 @@ class EfficiencyTest(unittest.TestCase):
         db.executescript((Path(__file__).resolve().parents[1]/'internal/store/schema.sql').read_text())
         for i,(ts,state,job) in enumerate([(2800,'sent',0),(6399,'sent',0),(6400,'sent',0),
                                           (9000,'pending',0),(9999,'sent',5),(10000,'sent',0)],1):
-            db.execute("INSERT INTO inbox VALUES(?,'bot',?,'operator',?,'','private',1,'done',?)",(i,i,job,ts))
+            db.execute("INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state,created) VALUES(?,'bot',?,'operator','operator',?,'','private',1,'done',?)",(i,i,job,ts))
             db.execute("INSERT INTO turn_account VALUES(?,'codex')",(i,))
             db.execute("INSERT INTO answer_models VALUES(?,'model')",(i,))
             db.execute("INSERT INTO outbox VALUES(?,'private',?,1)",(i,state))

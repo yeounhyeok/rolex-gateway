@@ -27,8 +27,8 @@ func checkLiveHandoff(t *testing.T, ctx context.Context, dir string, g *gateway.
 	inspect, err := sql.Open("sqlite", filepath.Join(dir, "db", "rolex.db"))
 	must(err)
 	defer inspect.Close()
-	_, err = inspect.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
-        SELECT 222,bot,-222,scope,222,'/job','background fixture',src,'background' FROM inbox WHERE seq=?;
+	_, err = inspect.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+        SELECT 222,bot,-222,scope,session,222,'/job','background fixture',src,'background' FROM inbox WHERE seq=?;
         INSERT INTO background(seq,parent,anchor,token,result) VALUES(222,?,?,'fixture',0)`, parent.Seq, parent.Seq, parent.Seq)
 	must(err)
 	must(db.CloseBackground(store.Background{Seq: 222, Token: "fixture", Finished: true}))

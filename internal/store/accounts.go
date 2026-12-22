@@ -33,7 +33,7 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	defer tx.Rollback()
 	var opened bool
 	var slot, hash sql.NullString
-	e = tx.QueryRow(`SELECT b.opened,n.slot,n.identity_hash FROM bindings b JOIN inbox i USING(scope,job) LEFT JOIN native_account n ON n.native=b.native WHERE i.seq=? AND i.state='running' AND b.native=? AND b.scope=? AND b.job=?`, t.Seq, t.Native, t.Scope.Key(), t.Job).Scan(&opened, &slot, &hash)
+	e = tx.QueryRow(`SELECT b.opened,n.slot,n.identity_hash FROM bindings b JOIN inbox i ON i.session=b.scope AND i.job=b.job LEFT JOIN native_account n ON n.native=b.native WHERE i.seq=? AND i.state='running' AND b.native=? AND b.scope=? AND b.job=?`, t.Seq, t.Native, t.Scope.SessionKey(), t.Job).Scan(&opened, &slot, &hash)
 	if errors.Is(e, sql.ErrNoRows) {
 		return Stale
 	}
@@ -153,7 +153,7 @@ func (s *Store) SubscriptionCounts(scope telegram.Scope, slots [2]string) (count
  WHERE b.scope=? AND b.job=0 AND o.state='sent' AND c.backend IN ('claude','claude-alt')
  ORDER BY c.seq DESC LIMIT 12)
  SELECT count(*) FILTER(WHERE slot=?),count(*) FILTER(WHERE slot=?),
- coalesce((SELECT slot FROM recent ORDER BY seq DESC LIMIT 1),'') FROM recent`, scope.Key(), slots[0], slots[1]).Scan(&counts[0], &counts[1], &last)
+ coalesce((SELECT slot FROM recent ORDER BY seq DESC LIMIT 1),'') FROM recent`, scope.SessionKey(), slots[0], slots[1]).Scan(&counts[0], &counts[1], &last)
 	return
 }
 

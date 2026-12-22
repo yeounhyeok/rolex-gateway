@@ -28,7 +28,7 @@ func TestStatusUsageWindows(t *testing.T) {
 	add := func(s telegram.Scope, slot string, age int, stats, state string, job int) {
 		t.Helper()
 		n++
-		_, err := db.db.Exec(`INSERT INTO inbox VALUES(?,?,?,?,?,'','',1,'done',?)`, n, s.Bot, n, s.Key(), job, now-age)
+		_, err := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state,created) VALUES(?,?,?,?,?,?,'','',1,'done',?)`, n, s.Bot, n, s.Key(), s.SessionKey(), job, now-age)
 		ensure(t, err)
 		_, err = db.db.Exec("INSERT INTO turn_account VALUES(?,?)", n, slot)
 		ensure(t, err)

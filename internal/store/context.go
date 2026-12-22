@@ -50,7 +50,7 @@ func (s *Store) Supplied(t Turn, name, digest string) (bool, error) {
 		return false, nil
 	}
 	var found string
-	err := s.db.QueryRow(`SELECT digest FROM supplied JOIN bindings USING(native) WHERE native=? AND scope=? AND job=? AND name=?`, t.Native, t.Scope.Key(), t.Job, t.SourceKey(name)).Scan(&found)
+	err := s.db.QueryRow(`SELECT digest FROM supplied JOIN bindings USING(native) WHERE native=? AND scope=? AND job=? AND name=?`, t.Native, t.Scope.SessionKey(), t.Job, t.SourceKey(name)).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -130,7 +130,7 @@ func (s *Store) PreviousQuestion(t Turn) string {
 	}
 	var q string
 	e := s.db.QueryRow(`SELECT CASE WHEN cmd='' AND state IN ('done','redirected') AND length(body)<=1000 THEN body ELSE '' END
- FROM inbox WHERE scope=? AND seq<? AND job=0 AND cmd IN ('','/new','/stop') AND state!='merged' AND created>=unixepoch()-3600 ORDER BY seq DESC LIMIT 1`, t.Scope.Key(), t.Seq).Scan(&q)
+ FROM inbox WHERE session=? AND seq<? AND job=0 AND cmd IN ('','/new','/stop') AND state!='merged' AND created>=unixepoch()-3600 ORDER BY seq DESC LIMIT 1`, t.Scope.SessionKey(), t.Seq).Scan(&q)
 	if e != nil {
 		return ""
 	}
@@ -138,5 +138,5 @@ func (s *Store) PreviousQuestion(t Turn) string {
 }
 func (s *Store) CanRecall(t Turn) bool {
 	var reset bool
-	return t.Job == 0 && s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE scope=? AND seq<? AND cmd='/new' AND state='done')", t.Scope.Key(), t.Seq).Scan(&reset) == nil && !reset
+	return t.Job == 0 && s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE session=? AND seq<? AND cmd='/new' AND state='done')", t.Scope.SessionKey(), t.Seq).Scan(&reset) == nil && !reset
 }

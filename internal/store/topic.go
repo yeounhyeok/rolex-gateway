@@ -230,11 +230,11 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 		// A rollover or compaction may have dropped earlier assistant messages.
 		prior, err := s.db.Query(`SELECT i.src,i.body,o.sent_id,o.body
         FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN context_samples m USING(seq)
-        WHERE c.native=? AND c.backend=? AND i.scope=? AND i.seq<? AND i.state='done'
+        WHERE c.native=? AND c.backend=? AND i.session=? AND i.seq<? AND i.state='done'
         AND i.cmd='' AND i.job=0 AND o.state='sent' AND o.sent_id IS NOT NULL
         AND c.seq>=? AND c.seq>coalesce((SELECT max(x.seq) FROM confirmed_turns x JOIN context_samples h USING(seq)
         WHERE x.native=? AND x.backend=? AND x.seq<? AND h.compacted=1),0)
-        ORDER BY i.seq DESC LIMIT 64`, t.Native, t.HistoryBackend(), sc.Key(), t.Seq, t.floor, t.Native, t.HistoryBackend(), t.Seq)
+        ORDER BY i.seq DESC LIMIT 64`, t.Native, t.HistoryBackend(), sc.SessionKey(), t.Seq, t.floor, t.Native, t.HistoryBackend(), t.Seq)
 		if err != nil {
 			return "", err
 		}
@@ -301,6 +301,17 @@ func (s *Store) ObserveAnswer(d Delivery, mid int64) error {
 		return nil
 	}
 	return s.Observe(d.Scope.Chat, d.Scope.Thread, mid, time.Now().Unix(), d.Source, "ROLEX", d.Body)
+}
+
+func (s *Store) SpeakerOf(scope telegram.Scope, mid int64) string {
+	if !scope.SharedTopic() || mid <= 0 {
+		return ""
+	}
+	var speaker string
+	if err := s.db.QueryRow("SELECT speaker FROM topic_lines WHERE chat=? AND thread=? AND mid=?", scope.Chat, scope.Thread, mid).Scan(&speaker); err != nil {
+		return ""
+	}
+	return speaker
 }
 
 func Speaker(u telegram.User) string {

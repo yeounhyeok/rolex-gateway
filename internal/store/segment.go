@@ -98,13 +98,13 @@ func (s *Store) repeatedCost(t Turn, prev, now, at, size int64, stats []byte) bo
 	var n int64
 	err := s.db.QueryRow(`SELECT m.last_input,u.stats FROM confirmed_turns c
  JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN context_samples m USING(seq) JOIN usage u USING(seq)
- WHERE c.native=? AND c.backend=? AND i.scope=? AND i.state='done' AND i.cmd='' AND i.job=0
+ WHERE c.native=? AND c.backend=? AND i.session=? AND i.state='done' AND i.cmd='' AND i.job=0
  AND o.state='sent' AND m.compacted=0 AND m.completed<=?
  AND c.seq=(SELECT max(seq) FROM confirmed_turns WHERE native=? AND seq<?)
  AND c.seq>=? AND NOT EXISTS(SELECT 1 FROM inbox LEFT JOIN turn_metrics z USING(seq)
    WHERE seq=? AND (created>? OR (z.corrected=1 AND created>?)))
- AND NOT EXISTS(SELECT 1 FROM inbox WHERE scope=? AND job=0 AND seq>c.seq AND seq<? AND cmd IN ('','/new','/stop','/skill'))`,
-		t.Native, t.HistoryBackend(), t.Scope.Key(), at, t.Native, prev, t.floor, t.floor, now-3600, now-86400, t.Scope.Key(), prev).Scan(&n, &before)
+ AND NOT EXISTS(SELECT 1 FROM inbox WHERE session=? AND job=0 AND seq>c.seq AND seq<? AND cmd IN ('','/new','/stop','/skill'))`,
+		t.Native, t.HistoryBackend(), t.Scope.SessionKey(), at, t.Native, prev, t.floor, t.floor, now-3600, now-86400, t.Scope.SessionKey(), prev).Scan(&n, &before)
 	return err == nil && expensiveWindow(t.Backend, n, before)
 }
 
@@ -148,12 +148,12 @@ func (s *Store) PrepareSegment(t *Turn) error {
 	err = s.db.QueryRow(`SELECT c.seq,coalesce(m.last_input,0),coalesce(m.completed,0),coalesce(m.compacted,0),u.stats,unixepoch()
  FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN usage u USING(seq)
  LEFT JOIN context_samples m USING(seq)
- WHERE c.native=? AND c.backend=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
+ WHERE c.native=? AND c.backend=? AND i.session=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
  AND c.seq>=? AND c.seq=(SELECT max(seq) FROM confirmed_turns WHERE native=?)
  AND c.seq<? AND NOT EXISTS(SELECT 1 FROM chat_flags WHERE seq=?)
- AND NOT EXISTS(SELECT 1 FROM inbox x WHERE x.scope=i.scope AND x.job=0 AND x.seq>c.seq AND x.seq<? AND x.cmd IN ('','/new','/stop','/skill'))
- AND NOT EXISTS(SELECT 1 FROM inbox j WHERE j.scope=i.scope AND j.job>0 AND j.state IN ('running','queued','background'))`,
-		t.Native, t.HistoryBackend(), t.Scope.Key(), t.floor, t.Native, t.Seq, t.Seq, t.Seq).Scan(&prev, &size, &at, &compacted, &stats, &now)
+ AND NOT EXISTS(SELECT 1 FROM inbox x WHERE x.session=i.session AND x.job=0 AND x.seq>c.seq AND x.seq<? AND x.cmd IN ('','/new','/stop','/skill'))
+ AND NOT EXISTS(SELECT 1 FROM inbox j WHERE j.session=i.session AND j.job>0 AND j.state IN ('running','queued','background'))`,
+		t.Native, t.HistoryBackend(), t.Scope.SessionKey(), t.floor, t.Native, t.Seq, t.Seq, t.Seq).Scan(&prev, &size, &at, &compacted, &stats, &now)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -196,8 +196,8 @@ func (s *Store) PrepareSegment(t *Turn) error {
 
 func (s *Store) localBridge(t Turn, prev int64) (string, error) {
 	rows, err := s.db.Query(`SELECT c.seq,i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
- WHERE c.native=? AND i.scope=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent' AND c.seq<=?
- ORDER BY c.seq DESC LIMIT 3`, t.Native, t.Scope.Key(), prev)
+ WHERE c.native=? AND i.session=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent' AND c.seq<=?
+ ORDER BY c.seq DESC LIMIT 3`, t.Native, t.Scope.SessionKey(), prev)
 	if err != nil {
 		return "", err
 	}
@@ -248,7 +248,7 @@ func (s *Store) bindSegment(t Turn, id string) error {
 		update = "UPDATE agy_conversations SET conversation=?,prompt_hash='' WHERE native=? AND conversation=?"
 	}
 	r, err := tx.Exec(update+` AND identity_hash=?
- AND EXISTS(SELECT 1 FROM bindings b JOIN inbox i USING(scope,job) WHERE b.native=? AND i.seq=? AND i.scope=? AND i.job=0 AND i.state='running')`, id, t.Native, t.previous, t.IdentityHash, t.Native, t.Seq, t.Scope.Key())
+ AND EXISTS(SELECT 1 FROM bindings b JOIN inbox i ON i.session=b.scope AND i.job=b.job WHERE b.native=? AND i.seq=? AND i.scope=? AND i.job=0 AND i.state='running')`, id, t.Native, t.previous, t.IdentityHash, t.Native, t.Seq, t.Scope.Key())
 	if err != nil {
 		return err
 	}

@@ -10,7 +10,7 @@ import (
 
 // Status requests do not replace the last meaningful conversation turn.
 const lastRequest = `SELECT seq,state,body,cmd FROM inbox
- WHERE scope=? AND job=0 AND seq<? AND created>=unixepoch()-86400
+ WHERE session=? AND job=0 AND seq<? AND created>=unixepoch()-86400
  AND (cmd IN ('/new','/stop','/skill') OR (cmd='' AND state!='merged' AND trim(body) NOT IN ('?','??','???','？')))
  ORDER BY seq DESC LIMIT 1`
 
@@ -53,7 +53,7 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 	}
 	var seq int64
 	var state, q, cmd string
-	e := s.db.QueryRow(lastRequest, t.Scope.Key(), t.Seq).Scan(&seq, &state, &q, &cmd)
+	e := s.db.QueryRow(lastRequest, t.Scope.SessionKey(), t.Seq).Scan(&seq, &state, &q, &cmd)
 	if e == sql.ErrNoRows {
 		return "", nil
 	}
@@ -68,10 +68,10 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 	}
 	var oldQ, oldA string
 	e = s.db.QueryRow(`SELECT i.body,o.body FROM inbox i JOIN outbox o USING(seq)
- WHERE i.scope=? AND i.job=0 AND i.seq<? AND i.cmd='' AND i.state='done' AND o.state='sent'
- AND i.seq>coalesce((SELECT max(seq) FROM inbox WHERE scope=i.scope AND seq<? AND cmd IN ('/new','/stop')),0)
+ WHERE i.session=? AND i.job=0 AND i.seq<? AND i.cmd='' AND i.state='done' AND o.state='sent'
+ AND i.seq>coalesce((SELECT max(seq) FROM inbox WHERE session=i.session AND seq<? AND cmd IN ('/new','/stop')),0)
  AND i.created>=unixepoch()-86400 AND trim(i.body) NOT IN ('?','??','???','？')
- ORDER BY i.seq DESC LIMIT 1`, t.Scope.Key(), seq, seq).Scan(&oldQ, &oldA)
+ ORDER BY i.seq DESC LIMIT 1`, t.Scope.SessionKey(), seq, seq).Scan(&oldQ, &oldA)
 	if e != nil && e != sql.ErrNoRows {
 		return "", e
 	}
@@ -95,8 +95,8 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 // assistant output or a previous execution approval. A model selection does
 // not end the chat. Explicit stops, new chats and skill commands still do.
 func (s *Store) redirectedContext(t Turn) (string, error) {
-	rows, err := s.db.Query(`SELECT state,body FROM inbox WHERE scope=? AND job=0 AND cmd IN ('','/new','/stop','/skill') AND seq<?
-		AND created>=unixepoch()-86400 ORDER BY seq DESC LIMIT 12`, t.Scope.Key(), t.Seq)
+	rows, err := s.db.Query(`SELECT state,body FROM inbox WHERE session=? AND job=0 AND cmd IN ('','/new','/stop','/skill') AND seq<?
+		AND created>=unixepoch()-86400 ORDER BY seq DESC LIMIT 12`, t.Scope.SessionKey(), t.Seq)
 	if err != nil {
 		return "", err
 	}

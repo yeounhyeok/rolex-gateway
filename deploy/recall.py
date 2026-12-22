@@ -109,18 +109,23 @@ def build(root, history_root, force=False):
         Path(tmp).unlink(missing_ok=True)
 
 
+def has_session_column(db):
+    return any(row[1] == 'session' for row in db.execute("PRAGMA table_info(inbox)"))
+
+
 def delivered_turns(root, seq, lower, upper):
     """Only ordinary delivered text from the live caller's exact generation."""
     with closing(readonly(root/'rolex.db')) as db:
-        rows = db.execute("""SELECT i.seq,i.cmd,i.body,o.body FROM inbox live
-            JOIN bindings b ON b.scope=live.scope AND b.job=live.job
+        col = 'session' if has_session_column(db) else 'scope'
+        rows = db.execute(f"""SELECT i.seq,i.cmd,i.body,o.body FROM inbox live
+            JOIN bindings b ON b.scope=live.{col} AND b.job=live.job
             JOIN confirmed_turns c ON c.native=b.native
-            JOIN inbox i ON i.seq=c.seq AND i.scope=live.scope AND i.job=0
+            JOIN inbox i ON i.seq=c.seq AND i.{col}=live.{col} AND i.job=0
             JOIN outbox o ON i.seq=o.seq
             WHERE live.seq=? AND live.job=0 AND live.state='running' AND live.cmd IN ('','/skill')
             AND i.seq BETWEEN ? AND ? AND i.seq<live.seq AND i.cmd IN ('','/skill')
             AND i.state='done' AND o.state='sent'
-            AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.scope=i.scope AND n.job=0
+            AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.{col}=i.{col} AND n.job=0
                 AND n.seq>i.seq AND n.seq<live.seq AND n.cmd IN ('/new','/stop'))
             ORDER BY i.seq DESC LIMIT 10""", (seq, lower, upper)).fetchall()
         # The helper can be installed just before the gateway upgrades the DB.
@@ -180,13 +185,15 @@ def search(root, seq, keys, offset=0, count=5, automatic=False):
         chat,thread,profile=s['Chat'],s['Thread'],s['Profile']
         if s['Bot']!='hermes_rolex_bot' or (s['Kind']=='dm' and (thread or chat!=s['Sender'])):
             raise ValueError('invalid scope')
-        since = db.execute("""SELECT coalesce(max(seq),0) FROM inbox WHERE scope=? AND cmd='/new'
-                          AND state='done' AND seq<?""",(scope,seq)).fetchone()[0] if automatic else 0
-        # The gateway DB is indexed by (scope,seq). Scan only the caller's
-        # completed and delivered turns. No /memory commands or tool traffic.
-        for stamp,q,a in db.execute("""SELECT i.created,i.body,o.body FROM inbox i JOIN outbox o USING(seq)
-              WHERE i.scope=? AND i.seq>? AND i.seq<? AND i.cmd IN ('','/skill','/job','/continue')
-              AND i.state='done' AND o.state='sent' ORDER BY i.seq DESC""",(scope,since,seq)):
+        col = 'session' if has_session_column(db) else 'scope'
+        key = db.execute(f"SELECT {col} FROM inbox WHERE seq=?", (seq,)).fetchone()[0] if s.get('Access') == 'research-owner' else scope
+        since = db.execute(f"""SELECT coalesce(max(seq),0) FROM inbox WHERE {col}=? AND cmd='/new'
+                          AND state='done' AND seq<?""",(key,seq)).fetchone()[0] if automatic else 0
+        # The gateway DB is indexed by (scope,seq) or (session,seq). Scan only
+        # the caller's or shared topic's delivered turns. No /memory or tools.
+        for stamp,q,a in db.execute(f"""SELECT i.created,i.body,o.body FROM inbox i JOIN outbox o USING(seq)
+              WHERE i.{col}=? AND i.seq>? AND i.seq<? AND i.cmd IN ('','/skill','/job','/continue')
+              AND i.state='done' AND o.state='sent' ORDER BY i.seq DESC""",(key,since,seq)):
             if not q.startswith('[ROLEX 백그라운드'):
                 add('ROLEX',stamp,'질문',q)
             add('ROLEX',stamp,'답변',a)

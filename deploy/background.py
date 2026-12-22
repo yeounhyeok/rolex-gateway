@@ -51,7 +51,10 @@ def reserve(root, parent, after, args, policy=None):
     token = hashlib.sha256(f'{parent}:{spec}'.encode()).hexdigest()[:32]
     with db:
         db.execute('BEGIN IMMEDIATE')
-        source = db.execute("""SELECT bot,scope,src,coalesce(b.anchor,nullif(i.job,0),i.seq)
+        cols = {row[1] for row in db.execute('PRAGMA table_info(inbox)').fetchall()}
+        has_session = 'session' in cols
+        sess_expr = 'i.session' if has_session else 'i.scope'
+        source = db.execute(f"""SELECT bot,scope,{sess_expr},src,coalesce(b.anchor,nullif(i.job,0),i.seq)
              FROM inbox i LEFT JOIN background b ON b.seq=i.job
              WHERE i.seq=? AND state='running' AND cmd IN ('','/job','/continue','/skill')
              AND EXISTS(SELECT 1 FROM turn_account t WHERE t.seq=i.seq)""", (parent,)).fetchone()
@@ -60,21 +63,27 @@ def reserve(root, parent, after, args, policy=None):
         old = db.execute('SELECT seq FROM background WHERE token=?', (token,)).fetchone()
         if old:
             raise SystemExit(f'Already registered #{old[0]}. Check /jobs. Do not relaunch.')
-        bot, scope, src, anchor = source
+        bot, scope, session, src, anchor = source
         # A second turn in the same chat may be looking at the same command.
         # BEGIN IMMEDIATE makes this check and registration indivisible.
         meta = db.execute("SELECT 1 FROM sqlite_master WHERE name='background_meta'").fetchone()
         signature = hashlib.sha256(spec.encode()).hexdigest()
         if meta:
-            active = db.execute("""SELECT i.seq FROM background_meta m JOIN inbox i USING(seq)
-                JOIN background b USING(seq) WHERE m.signature=? AND i.scope=? AND b.closed IS NULL
-                AND i.state='background' LIMIT 1""", (signature, scope)).fetchone()
+            col = 'session' if has_session else 'scope'
+            active = db.execute(f"""SELECT i.seq FROM background_meta m JOIN inbox i USING(seq)
+                JOIN background b USING(seq) WHERE m.signature=? AND i.{col}=? AND b.closed IS NULL
+                AND i.state='background' LIMIT 1""", (signature, session)).fetchone()
             if active:
                 raise SystemExit(f'Already registered #{active[0]}. Report this job and finish. Do not relaunch.')
         seq = db.execute('SELECT max(seq)+1 FROM inbox').fetchone()[0]
-        db.execute("""INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
-             VALUES(?,?,?,?,?,'/job',?,?,'background')""",
-                   (seq, bot, -seq, scope, seq, after, src))
+        if has_session:
+            db.execute("""INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+                 VALUES(?,?,?,?,?,?,'/job',?,?,'background')""",
+                       (seq, bot, -seq, scope, session, seq, after, src))
+        else:
+            db.execute("""INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
+                 VALUES(?,?,?,?,?,'/job',?,?,'background')""",
+                       (seq, bot, -seq, scope, seq, after, src))
         db.execute('INSERT INTO background(seq,parent,anchor,token) VALUES(?,?,?,?)',
                    (seq, parent, anchor, token))
         if meta:

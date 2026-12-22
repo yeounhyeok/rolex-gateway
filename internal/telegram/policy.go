@@ -21,7 +21,8 @@ func (p Policy) Allows(s Scope, privileged bool) bool {
 }
 
 // Peer grants are scoped to an enrolled sender and the single research forum.
-// Keep the sender's own identity in every queue and native session key.
+// Authorization and delivery always keep the sender's own identity; session
+// sharing uses Scope.SessionScope / Scope.SessionKey only.
 func (p Policy) Peer(s Scope) bool {
 	_, enrolled := p.Chats[s.Chat].PeerBots[s.Sender]
 	return enrolled && s.Kind == "topic" && s.Sender != p.BotID && s.Access == "research-owner" && s.Profile == "research-library-617" && s.Workspace == "research" && p.Allows(s, true)

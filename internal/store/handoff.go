@@ -68,10 +68,10 @@ func (s *Store) readHandoff(t Turn) (string, bool, error) {
 	    WHERE x.parent=i.seq AND m.scope=i.scope AND m.job=0 AND m.cmd='' AND m.state='merged' ORDER BY x.seq
 	  )),'')
 	FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
-	WHERE c.native=? AND i.scope=? AND i.job=0 AND i.cmd IN ('','/skill') AND i.state='done'
+	WHERE c.native=? AND i.session=? AND i.job=0 AND i.cmd IN ('','/skill') AND i.state='done'
 	AND o.state IN ('sent','sending','pending') AND c.backend!=? AND c.seq<?
 	AND c.seq>coalesce((SELECT max(seq) FROM confirmed_turns WHERE native=? AND backend=? AND seq<?),0)
-	ORDER BY c.seq DESC LIMIT 6`, t.Native, t.Scope.Key(), history, t.Seq, t.Native, history, t.Seq)
+	ORDER BY c.seq DESC LIMIT 6`, t.Native, t.Scope.SessionKey(), history, t.Seq, t.Native, history, t.Seq)
 	if err != nil {
 		return "", false, err
 	}

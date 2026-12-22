@@ -324,13 +324,14 @@ for raw in sys.stdin:
 	member.From = telegram.User{ID: 44}
 	member.Text = "@" + relayName + " 옵시디언 Orchid"
 	peerSession := out(member, false)
-	if peerSession == first {
-		t.Fatal("member resumed owner session")
+	if peerSession != first {
+		t.Fatalf("member did not share topic session: got %s want %s", peerSession, first)
 	}
 	bot := member
 	bot.From = telegram.User{ID: 45, Bot: true}
-	if got := out(bot, false); got == peerSession || got == first {
-		t.Fatal("bot session collision")
+	bot.Text = "@" + relayName + " bot-shared"
+	if got := out(bot, false); got != first {
+		t.Fatalf("bot did not share topic session: got %s want %s", got, first)
 	}
 	if a, b := send(bot); !a || b {
 		t.Fatal("expected durable loop suppression")
@@ -354,8 +355,8 @@ for raw in sys.stdin:
 	}
 	checkOwner := msg
 	checkOwner.Text = "/status"
-	if strings.Contains(strings.ToLower(out(checkOwner, true)), "gpt-test") {
-		t.Fatal("member changed owner model")
+	if !strings.Contains(strings.ToLower(out(checkOwner, true)), "gpt-test") {
+		t.Fatal("owner did not see shared topic model")
 	}
 	member.Chat.ID = -10
 	if a, b := send(member); a || b {

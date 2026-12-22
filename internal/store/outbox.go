@@ -130,7 +130,7 @@ func (s *Store) Block(t Turn) error {
 	if n, _ := r.RowsAffected(); n != 1 {
 		return Stale
 	}
-	r, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=? AND native=?`, key, t.Job, t.Native)
+	r, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=? AND native=?`, t.Scope.SessionKey(), t.Job, t.Native)
 	if e != nil {
 		return e
 	}

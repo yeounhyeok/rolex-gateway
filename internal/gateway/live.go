@@ -148,7 +148,7 @@ func (g *Engine) noteQueued(in telegram.Input, a store.Action) {
 		return
 	}
 	note := "⏳ 요청을 접수했습니다. 실행 순서를 기다리고 있습니다."
-	if _, busy := g.active[lane{in.Scope, 0}]; busy {
+	if _, busy := g.active[lane{in.Scope.SessionScope(), 0}]; busy {
 		note = queuedNote
 	}
 	g.live[a.Seq] = &Live{Seq: a.Seq, Source: in.MessageID, Scope: in.Scope, Started: time.Now(), Note: note}
@@ -156,8 +156,9 @@ func (g *Engine) noteQueued(in telegram.Input, a store.Action) {
 
 // closeQueued retires queued notices of a scope after /stop (g.mu held).
 func (g *Engine) closeQueued(s telegram.Scope) {
+	session := s.SessionScope()
 	for _, l := range g.live {
-		if l.Scope == s && l.NoteText() != "" {
+		if l.Scope.SessionScope() == session && l.NoteText() != "" {
 			l.close("⛔ 중단되었습니다.")
 		}
 	}

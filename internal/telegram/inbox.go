@@ -82,6 +82,18 @@ type Scope struct {
 }
 
 func (s Scope) Key() string { b, _ := json.Marshal(s); return string(b) }
+func (s Scope) SharedTopic() bool {
+	return s.Access == "research-owner" && s.Kind == "topic" && s.Chat < 0 && s.Thread > 0
+}
+func (s Scope) SessionScope() Scope {
+	if !s.SharedTopic() {
+		return s
+	}
+	s.Sender = 0
+	s.Enrolled = false
+	return s
+}
+func (s Scope) SessionKey() string { return s.SessionScope().Key() }
 func (s Scope) Destination() map[string]any {
 	d := map[string]any{"chat_id": s.Chat}
 	if s.Kind == "topic" && s.Thread > 1 {

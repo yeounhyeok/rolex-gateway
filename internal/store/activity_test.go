@@ -34,13 +34,13 @@ func TestProgressQuestion(t *testing.T) {
 func TestActivityDuringFollowupAndChat(t *testing.T) {
 	db, s, p := chatDB(t)
 	first := chatTurn(t, db, s, p, 1, "GPU에서 다시 측정")
-	_, e := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
- VALUES(2,'test_bot',-2,?,2,'/job','private handoff',1,'running'),
- (3,'test_bot',-3,?,3,'/job','private details',1,'background');
+	_, e := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+ VALUES(2,'test_bot',-2,?,?,2,'/job','private handoff',1,'running'),
+ (3,'test_bot',-3,?,?,3,'/job','private details',1,'background');
  INSERT INTO background(seq,parent,anchor,token,result,closed) VALUES(2,1,1,'token1',0,unixepoch());
  INSERT INTO background(seq,parent,anchor,token,started) VALUES(3,1,1,'token2',unixepoch()-120);
  INSERT INTO background_meta VALUES(3,'spec','GPU 재측정',1200);
- INSERT INTO background_policy VALUES(3,'steps',10,0,0,4)`, s.Key(), s.Key())
+ INSERT INTO background_policy VALUES(3,'steps',10,0,0,4)`, s.Key(), s.SessionKey(), s.Key(), s.SessionKey())
 	ensure(t, e)
 	ensure(t, db.TrackLive(2, 99))
 	if id, exited := db.ActiveChild(first.Seq); id != 3 || exited {
@@ -98,9 +98,9 @@ func TestBackgroundConversationBridge(t *testing.T) {
 	}
 	original := chatTurn(t, db, s, p, 1, "original question")
 	done(original, "registered")
-	_, e := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
- VALUES(2,'test_bot',-2,?,2,'/job','evaluate images',1,'background');
- INSERT INTO background(seq,parent,anchor,token,started) VALUES(2,1,1,'abc',unixepoch())`, s.Key())
+	_, e := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+ VALUES(2,'test_bot',-2,?,?,2,'/job','evaluate images',1,'background');
+ INSERT INTO background(seq,parent,anchor,token,started) VALUES(2,1,1,'abc',unixepoch())`, s.Key(), s.SessionKey())
 	ensure(t, e)
 	check := func(v *Turn, wants ...string) {
 		v.Backend = "claude"

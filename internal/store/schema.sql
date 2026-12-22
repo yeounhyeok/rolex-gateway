@@ -13,12 +13,14 @@ CREATE TABLE IF NOT EXISTS supplied(
  name TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(native,name));
 CREATE TABLE IF NOT EXISTS inbox(
   seq INTEGER PRIMARY KEY,bot TEXT NOT NULL,uid INTEGER NOT NULL,scope TEXT NOT NULL,
+  session TEXT NOT NULL DEFAULT '',
   job INTEGER NOT NULL DEFAULT 0,cmd TEXT NOT NULL,body TEXT NOT NULL,src INTEGER NOT NULL,
   state TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(bot,uid));
 CREATE TABLE IF NOT EXISTS note_versions(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), digest BLOB NOT NULL CHECK(length(digest)=32), parent INTEGER REFERENCES note_versions(seq));
 CREATE INDEX IF NOT EXISTS pending ON inbox(state,seq);
 CREATE INDEX IF NOT EXISTS inbox_created ON inbox(created);
-CREATE UNIQUE INDEX IF NOT EXISTS serial ON inbox(scope,job) WHERE state='running';
+CREATE INDEX IF NOT EXISTS inbox_session ON inbox(session,seq);
+CREATE UNIQUE INDEX IF NOT EXISTS serial ON inbox(session,job) WHERE state='running';
 CREATE TABLE IF NOT EXISTS outbox(
   seq INTEGER PRIMARY KEY REFERENCES inbox(seq),body TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',sent_id INTEGER);
 CREATE TABLE IF NOT EXISTS job_clock(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), started INTEGER NOT NULL DEFAULT(unixepoch()), due INTEGER NOT NULL DEFAULT(unixepoch()+60));

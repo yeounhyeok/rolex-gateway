@@ -26,9 +26,9 @@ func TestBackgroundHandoff(t *testing.T) {
 			defer func() { db.Close() }()
 			scope := telegram.Scope{Bot: "test_bot", Kind: "topic", Chat: -20, Sender: 42, Thread: 7, Profile: "group", Workspace: "test", Access: "chat"}
 			policy := telegram.Policy{Bot: "test_bot", BotID: 11, Chats: map[int64]telegram.Rule{-20: {Profile: "group", Workspace: "test", Access: "chat", Users: map[int64]bool{42: true}, Admins: map[int64]bool{42: true}, Free: true}}}
-			_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,cmd,body,src,state) VALUES(1,'test_bot',11,?,'','train',101,'running'),(2,'test_bot',12,?,'/model','api',102,'done');
+			_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,cmd,body,src,state) VALUES(1,'test_bot',11,?,?,'','train',101,'running'),(2,'test_bot',12,?,?,'/model','api',102,'done');
  INSERT INTO turn_account VALUES(1,'test');
- INSERT INTO route_changes VALUES(1,?,'claude','sonnet'),(2,?,'anthropic-api','claude-haiku-5-5')`, scope.Key(), scope.Key(), scope.Key(), scope.Key())
+ INSERT INTO route_changes VALUES(1,?,'claude','sonnet'),(2,?,'anthropic-api','claude-haiku-5-5')`, scope.Key(), scope.SessionKey(), scope.Key(), scope.SessionKey(), scope.SessionKey(), scope.SessionKey())
 			must(e)
 			// Exercise the installed Python SQLite version against a disposable Go DB.
 			code := `import sys,os
@@ -175,9 +175,9 @@ func TestLocalCompletionPolicy(t *testing.T) {
 			}
 			defer db.Close()
 			scope := telegram.Scope{Bot: "test_bot", Kind: "topic", Chat: -20, Sender: 42, Thread: 7, Profile: "group", Workspace: "test", Access: "chat"}
-			_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
-    VALUES(1,'test_bot',1,?,0,'','launch',101,'done'),(2,'test_bot',-2,?,2,'/job','private handoff',101,'background');
-    `, scope.Key(), scope.Key())
+			_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+    VALUES(1,'test_bot',1,?,?,0,'','launch',101,'done'),(2,'test_bot',-2,?,?,2,'/job','private handoff',101,'background');
+    `, scope.Key(), scope.SessionKey(), scope.Key(), scope.SessionKey())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -225,14 +225,15 @@ func TestBackgroundCheckpoint(t *testing.T) {
 	defer db.Close()
 	v := Turn{Seq: 2, Job: 2, Followup: true, Backend: "codex", IdentityHash: "login", Scope: telegram.Scope{Sender: 42, Chat: -11, Thread: 7}}
 	k := v.Scope.Key()
-	_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
-    VALUES(1,'test_bot',1,?,1,'/job','launch',101,'done'),(2,'test_bot',-2,?,2,'/job','handoff',101,'running');
+	sk := v.Scope.SessionKey()
+	_, e = db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+    VALUES(1,'test_bot',1,?,?,1,'/job','launch',101,'done'),(2,'test_bot',-2,?,?,2,'/job','handoff',101,'running');
     INSERT INTO background(seq,parent,anchor,token,result,closed) VALUES(2,1,1,'child',0,unixepoch());
     INSERT INTO bindings VALUES(?,1,'binding',1);
     INSERT INTO codex_threads VALUES('binding','thread','login');
     INSERT INTO confirmed_turns VALUES(1,'binding','codex');
     INSERT INTO outbox(seq,body,state) VALUES(1,'ok','sent');
-    INSERT INTO usage VALUES(1,json_object('turnId','turn','prefixKey','key','completedAt',unixepoch(),'last',json_object('totalTokens',17000)))`, k, k, k)
+    INSERT INTO usage VALUES(1,json_object('turnId','turn','prefixKey','key','completedAt',unixepoch(),'last',json_object('totalTokens',17000)))`, k, sk, k, sk, sk)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -243,15 +244,15 @@ func TestBackgroundCheckpoint(t *testing.T) {
 		t.Fatal("stale profile")
 	}
 	for _, q := range []string{
-		"UPDATE inbox SET scope='other' WHERE seq=1",
+		"UPDATE inbox SET session='other' WHERE seq=1",
 		"UPDATE inbox SET job=0 WHERE seq=1",
 		"UPDATE outbox SET state='unknown'",
 		"UPDATE codex_threads SET identity_hash='other'",
 		"UPDATE background SET result=1",
 		"UPDATE usage SET stats=json_set(stats,'$.last.totalTokens',90000)",
 		"UPDATE usage SET stats=json_set(stats,'$.completedAt',unixepoch()-1000)",
-		"INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state) SELECT 3,bot,3,scope,1,'/continue','',src,'queued' FROM inbox WHERE seq=1",
-		"INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state) SELECT 3,bot,3,scope,3,'/job','',src,'background' FROM inbox WHERE seq=1; INSERT INTO background(seq,parent,anchor,token) VALUES(3,1,1,'sibling')",
+		"INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state) SELECT 3,bot,3,scope,session,1,'/continue','',src,'queued' FROM inbox WHERE seq=1",
+		"INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state) SELECT 3,bot,3,scope,session,3,'/job','',src,'background' FROM inbox WHERE seq=1; INSERT INTO background(seq,parent,anchor,token) VALUES(3,1,1,'sibling')",
 	} {
 		if _, e = db.db.Exec("SAVEPOINT test; " + q); e != nil {
 			t.Fatal(e)

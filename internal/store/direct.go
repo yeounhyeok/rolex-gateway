@@ -34,7 +34,7 @@ func (s *Store) Notice(in telegram.Input, body string) error {
 		return e
 	}
 	defer tx.Rollback()
-	r, e := tx.Exec("INSERT INTO inbox(bot,uid,scope,cmd,body,src,state) VALUES(?,?,?,'/help','',?,'done') ON CONFLICT(bot,uid) DO NOTHING", in.Scope.Bot, in.UpdateID, in.Scope.Key(), in.MessageID)
+	r, e := tx.Exec("INSERT INTO inbox(bot,uid,scope,session,cmd,body,src,state) VALUES(?,?,?,?,'/help','',?,'done') ON CONFLICT(bot,uid) DO NOTHING", in.Scope.Bot, in.UpdateID, in.Scope.Key(), in.Scope.SessionKey(), in.MessageID)
 	if e != nil {
 		return e
 	}
@@ -52,7 +52,7 @@ func (s *Store) Notice(in telegram.Input, body string) error {
 }
 func (s *Store) KnownReply(in telegram.Input) (bool, error) {
 	var seq int64
-	e := s.db.QueryRow("SELECT i.seq FROM inbox i JOIN (SELECT seq,sent_id FROM outbox UNION ALL SELECT seq,sent_id FROM progress) o USING(seq) WHERE i.scope=? AND o.sent_id=? LIMIT 1", in.Scope.Key(), in.ReplyID).Scan(&seq)
+	e := s.db.QueryRow("SELECT i.seq FROM inbox i JOIN (SELECT seq,sent_id FROM outbox UNION ALL SELECT seq,sent_id FROM progress) o USING(seq) WHERE i.session=? AND o.sent_id=? LIMIT 1", in.Scope.SessionKey(), in.ReplyID).Scan(&seq)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}

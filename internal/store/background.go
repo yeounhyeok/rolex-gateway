@@ -17,7 +17,7 @@ func (s *Store) ActiveChild(parent int64) (int64, bool) {
 	var id int64
 	var exited bool
 	err := s.db.QueryRow(`SELECT b.seq,b.result IS NOT NULL FROM background b
- JOIN inbox j ON j.seq=b.seq JOIN inbox p ON p.seq=b.parent AND p.scope=j.scope
+ JOIN inbox j ON j.seq=b.seq JOIN inbox p ON p.seq=b.parent AND p.session=j.session
  WHERE b.parent=? AND b.closed IS NULL AND j.state='background' AND p.state='running'
  ORDER BY (b.result IS NULL) DESC,b.seq DESC LIMIT 1`, parent).Scan(&id, &exited)
 	if err != nil {
@@ -124,14 +124,14 @@ func (s *Store) CodexPrefix(t Turn, key string) (thread, turn string) {
  FROM background b JOIN inbox i ON i.seq=b.seq JOIN inbox p ON p.seq=b.parent
  JOIN outbox o ON o.seq=p.seq JOIN confirmed_turns x ON x.seq=p.seq
  JOIN bindings d ON d.native=x.native JOIN codex_threads c ON c.native=x.native JOIN usage u ON u.seq=p.seq
- WHERE i.seq=? AND i.scope=? AND i.state='running' AND i.job=i.seq AND b.result=0 AND b.closed IS NOT NULL
- AND p.scope=i.scope AND p.seq=p.job AND p.cmd='/job' AND p.state='done' AND o.state='sent'
- AND d.scope=i.scope AND d.job=p.job AND d.opened=1 AND x.backend='codex' AND c.identity_hash=?
+ WHERE i.seq=? AND i.session=? AND i.state='running' AND i.job=i.seq AND b.result=0 AND b.closed IS NOT NULL
+ AND p.session=i.session AND p.seq=p.job AND p.cmd='/job' AND p.state='done' AND o.state='sent'
+ AND d.scope=i.session AND d.job=p.job AND d.opened=1 AND x.backend='codex' AND c.identity_hash=?
  AND json_extract(u.stats,'$.prefixKey')=? AND json_extract(u.stats,'$.last.totalTokens') BETWEEN 1 AND 24576
  AND json_extract(u.stats,'$.completedAt') BETWEEN unixepoch()-900 AND unixepoch()
  AND NOT EXISTS(SELECT 1 FROM background other WHERE other.parent=p.seq AND other.seq<>b.seq)
- AND NOT EXISTS(SELECT 1 FROM inbox q WHERE q.scope=i.scope AND q.job=p.job AND q.seq>p.seq AND q.cmd IN ('','/continue','/stop'))`,
-		t.Seq, t.Scope.Key(), t.IdentityHash, key).Scan(&thread, &turn)
+ AND NOT EXISTS(SELECT 1 FROM inbox q WHERE q.session=i.session AND q.job=p.job AND q.seq>p.seq AND q.cmd IN ('','/continue','/stop'))`,
+		t.Seq, t.Scope.SessionKey(), t.IdentityHash, key).Scan(&thread, &turn)
 	if err != nil {
 		return "", ""
 	}
