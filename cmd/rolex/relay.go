@@ -256,23 +256,19 @@ func relay() error {
 			}
 		}
 	}()
-	api, err := claude.LoadAPI(ctx, root, filepath.Join(home, ".local/bin/claude"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Anthropic API unavailable; subscription routing unchanged")
-	}
-	g.AttachAnthropic(api)
-	cfg := installedCodex(ctx, home, root)
+	first := readModels(ctx, pair, home, root, false)
+	cfg, agyCfg, api := first.codex, first.agy, first.api
 	if e = g.EnableRouting(cfg); e != nil {
 		return e
 	}
-	agyCfg := installedAgy(ctx, home, root)
-	if e = g.EnableAgy(agyCfg); e != nil {
-		return e
-	}
+	g.UpdateModels(first.subs, cfg, agyCfg, api)
+	models := modelSync{load: func(ctx context.Context) modelBatch { return readModels(ctx, pair, home, root, true) }}
+	modelTick := time.NewTicker(15 * time.Minute)
+	defer modelTick.Stop()
 	g.Limits = liveLimits(pair, usage, cfg, agyCfg)
 	g.ClaudeRefused = usage.Refused
 	go maintainLogins(ctx, cfg, agyCfg)
-	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d anthropic_api_models=%d agy_models=%d\n", g.Model(), len(cfg.Models), len(api.Models), len(agyCfg.Models))
+	fmt.Fprintf(os.Stderr, "ROLEX routing ready: default=%s codex_models=%d anthropic_api_models=%d agy_models=%d claude_models=%d/%d\n", g.Model(), len(cfg.Models), len(api.Models), len(agyCfg.Models), len(first.subs[0].Models), len(first.subs[1].Models))
 	g.Refresh = refreshProfile(root, owner, topics, profile, library)
 	go library.Warm()
 	g.Download = wire.Download
@@ -299,6 +295,8 @@ func relay() error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-modelTick.C:
+			models.start(ctx, g)
 		case <-tick.C:
 			if !valid() {
 				cancel()
@@ -328,6 +326,15 @@ func relay() error {
 					return id, err
 				}
 				if d.Picker && g.AudienceOK(ctx, d.Scope) {
+					if d.Command == "/model" || d.Command == "/default" || d.Command == "/backend" {
+						done := models.start(ctx, g)
+						d.Body = "사용 가능한 모델을 확인하고 있습니다…"
+						id, err := wire.Send(ctx, d)
+						if err == nil && id > 0 {
+							go editModels(ctx, done, g, wire, d, id)
+						}
+						return id, err
+					}
 					menu, err := g.Picker(d.Scope, d.Command, d.Seq, "home")
 					if err != nil {
 						return 0, err

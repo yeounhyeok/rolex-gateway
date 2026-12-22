@@ -56,6 +56,14 @@ func (g *Engine) levels(engine, m string) []string {
 	if engine == "codex" {
 		return g.codex.Efforts[m]
 	}
+	if engine == "claude" {
+		id := g.resolveModel(engine, m)
+		for _, sub := range g.subscriptions {
+			if levels, ok := sub.Efforts[id]; ok {
+				return levels
+			}
+		}
+	}
 	if modernClaude.MatchString(m) {
 		return []string{"low", "medium", "high", "xhigh", "max"}
 	}
@@ -254,7 +262,7 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 			in.Model = g.codex.Default
 		}
 	} else if (save || in.Command == "/model") && ValidModel(arg) {
-		in.Backend, in.Model = "claude", pinnedClaude(arg)
+		in.Backend, in.Model = "claude", arg
 	} else if (save || in.Command == "/model") && slices.Contains(g.codex.Models, arg) {
 		in.Backend, in.Model = "codex", arg
 	} else {

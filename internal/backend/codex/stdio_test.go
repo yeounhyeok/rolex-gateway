@@ -37,7 +37,12 @@ for line in sys.stdin:
   if p["refreshToken"]:
    with open("refresh","a") as f:f.write("R")
   r=dict(userId="uid",account=dict(type="chatgpt",email="tester@example.invalid"))
- elif k=="model/list":r={"data":[dict(model="gpt-fixture",isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="high")])]}
+ elif k=="model/list":
+  if not p.get("cursor"):
+   r={"data":[dict(model="gpt-fixture",isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="high")]),dict(model="gpt-hidden",hidden=True)],"nextCursor":"next"}
+  else:
+   assert p["cursor"]=="next"
+   r={"data":[dict(model="gpt-second",supportedReasoningEfforts=[dict(reasoningEffort="low")]),dict(model="gpt-fixture")]}
  elif k=="config/read":
   assert p["cwd"]==os.getcwd() and not p["includeLayers"]
   r=dict(config=dict(model_context_window=500000 if os.path.exists("override") else None))
@@ -90,6 +95,9 @@ for line in sys.stdin:
 	cfg, e := Probe(ctx, Config{Binary: bin, Home: dir, Dir: dir})
 	if e != nil {
 		t.Fatal(e)
+	}
+	if strings.Join(cfg.Models, ",") != "gpt-fixture,gpt-second" || strings.Join(cfg.Efforts["gpt-second"], ",") != "low" {
+		t.Fatal("paged list", cfg.Models)
 	}
 	var id string
 	s := &Stream{Config: cfg, Effort: "high", Prompt: "test", Model: cfg.Default, Bind: func(v string) error { id = v; return nil }}

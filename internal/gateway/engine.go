@@ -25,6 +25,7 @@ type lane struct {
 	job   int64
 }
 type run struct {
+	models modelCatalog
 	seq    int64
 	cancel context.CancelFunc
 }
@@ -38,32 +39,30 @@ type Engine struct {
 	pulses         map[[2]int64]time.Time
 	PeerActive     func(context.Context, telegram.Scope) bool
 	routing        bool
-	codex          codex.Config
-	agy            agy.Config
-	api            claude.API
-	Limits         func(context.Context) backend.QuotaReport
-	ClaudeRefused  func(claude.Identity, bool)
-	harness        *harness
-	yolo           bool
-	RecallPath     string
-	Refresh        func() continuity.Profile
-	Media          *Media
-	Download       func(context.Context, string) ([]byte, error)
-	history        *privateHistory
-	local          *LocalTools
-	db             *store.Store
-	policy         func() telegram.Policy // immutable snapshots
-	open           Factory
-	pool           *session.Pool
-	mu             sync.Mutex
-	active         map[lane]run
-	delivering     sync.Mutex
-	prepare        func(*store.Turn) error
-	admit          func(telegram.Scope) bool
-	mmu            sync.Mutex
-	model          string
-	saveModel      func(string)
-	live           map[int64]*Live // nil unless the agent engine enables streaming
+	modelCatalog
+	Limits        func(context.Context) backend.QuotaReport
+	ClaudeRefused func(claude.Identity, bool)
+	harness       *harness
+	yolo          bool
+	RecallPath    string
+	Refresh       func() continuity.Profile
+	Media         *Media
+	Download      func(context.Context, string) ([]byte, error)
+	history       *privateHistory
+	local         *LocalTools
+	db            *store.Store
+	policy        func() telegram.Policy // immutable snapshots
+	open          Factory
+	pool          *session.Pool
+	mu            sync.Mutex
+	active        map[lane]run
+	delivering    sync.Mutex
+	prepare       func(*store.Turn) error
+	admit         func(telegram.Scope) bool
+	mmu           sync.Mutex
+	model         string
+	saveModel     func(string)
+	live          map[int64]*Live // nil unless the agent engine enables streaming
 }
 
 func New(db *store.Store, p func() telegram.Policy, open Factory) *Engine {
@@ -213,7 +212,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		g.mu.Unlock()
 		return e
 	}
-	t, e := g.db.ClaimLane(g.policy(), laneType)
+	t, e := g.db.ClaimLaneResolved(g.policy(), laneType, g.resolveModel)
 	if e != nil || t.Native == "" && t.Command != "/approve" {
 		g.mu.Unlock()
 		return e
@@ -232,7 +231,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		limit = 72 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(parent, limit)
-	g.active[k] = run{t.Seq, cancel}
+	g.active[k] = run{models: g.modelCatalog, seq: t.Seq, cancel: cancel}
 	g.mu.Unlock()
 	defer func() {
 		cancel()

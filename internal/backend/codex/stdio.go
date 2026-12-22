@@ -160,21 +160,30 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 	defer stop()
 	cfg.Identity = c.identity()
 	cfg.refresh = new(refreshGate)
-	var catalog struct {
-		Data []struct {
-			Model                     string
-			IsDefault, Hidden         bool
-			SupportedReasoningEfforts []struct{ ReasoningEffort string }
-		}
-	}
-	if cfg.Identity == "" || c.call("model/list", obj{}, &catalog) != nil {
+	if cfg.Identity == "" {
 		return Config{}, backend.ErrAccount
 	}
 	cfg.Models = nil
 	cfg.Efforts = map[string][]string{}
 	cfg.Default = ""
-	for _, x := range catalog.Data {
-		if !x.Hidden && modelPattern.MatchString(x.Model) {
+	params := obj{}
+	seen := make(map[string]bool)
+	for {
+		var page struct {
+			Data []struct {
+				Model                     string
+				IsDefault, Hidden         bool
+				SupportedReasoningEfforts []struct{ ReasoningEffort string }
+			}
+			NextCursor string
+		}
+		if c.call("model/list", params, &page) != nil {
+			return Config{}, backend.ErrAccount
+		}
+		for _, x := range page.Data {
+			if x.Hidden || !modelPattern.MatchString(x.Model) || slices.Contains(cfg.Models, x.Model) {
+				continue
+			}
 			cfg.Models = append(cfg.Models, x.Model)
 			for _, v := range x.SupportedReasoningEfforts {
 				switch v.ReasoningEffort {
@@ -186,6 +195,14 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 				cfg.Default = x.Model
 			}
 		}
+		if page.NextCursor == "" {
+			break
+		}
+		if seen[page.NextCursor] || len(seen) >= 20 {
+			return Config{}, backend.ErrAccount
+		}
+		seen[page.NextCursor] = true
+		params["cursor"] = page.NextCursor
 	}
 	if cfg.Default == "" {
 		return Config{}, backend.ErrAccount

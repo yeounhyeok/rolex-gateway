@@ -445,6 +445,11 @@ const (
 )
 
 func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
+	return s.ClaimLaneResolved(policy, lane, nil)
+}
+
+// resolve uses the gateway's in-memory catalog only, inside this transaction.
+func (s *Store) ClaimLaneResolved(policy telegram.Policy, lane Lane, resolve func(string, string) string) (Turn, error) {
 	if lane < Any || lane > Jobs {
 		return Turn{}, telegram.Denied
 	}
@@ -510,6 +515,17 @@ func (s *Store) ClaimLane(policy telegram.Policy, lane Lane) (Turn, error) {
 		return t, err
 	}
 	t.Backend, t.Model, t.Effort = v.Backend, v.Model, v.Effort
+	if resolve != nil && v.Backend == "claude" && !strings.HasPrefix(v.Model, "claude-") {
+		// A background completion uses its initiating request as anchor.
+		err = tx.QueryRow("SELECT model FROM resolved_models WHERE seq=?", anchor).Scan(&t.Model)
+		if err == sql.ErrNoRows {
+			t.Model = resolve(v.Backend, v.Model)
+			_, err = tx.Exec("INSERT INTO resolved_models(seq,model) VALUES(?,?)", anchor, t.Model)
+		}
+		if err != nil {
+			return Turn{}, err
+		}
+	}
 	if cmd == "" && t.Job == 0 && t.FileID == "" {
 		// Messages typed while the previous answer was running become one turn, in order.
 		rows, qe := tx.Query(`SELECT seq,CASE WHEN EXISTS(SELECT 1 FROM attachment WHERE seq=inbox.seq) THEN 'media' ELSE cmd END,body FROM inbox WHERE scope=? AND job=0 AND state='queued' AND seq>? AND seq<coalesce((SELECT min(seq) FROM route_changes LEFT JOIN route_options USING(seq) WHERE (scope=? OR default_for=?) AND seq>?),9223372036854775807) ORDER BY seq LIMIT 9`, k, t.Seq, k, defaultKey(t.Scope), t.Seq)

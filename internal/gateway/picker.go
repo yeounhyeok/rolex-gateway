@@ -15,25 +15,12 @@ import (
 const PickerPrefix = "rx:"
 const pageSize = 8
 
-var claudeChoices = []string{
-	"claude-sonnet-5-5", "claude-opus-5-5",
-	"claude-haiku-5-5", "claude-fable-5-2",
-}
-
-// Keep existing text shortcuts, but resolve new selections to the same
-// version as the corresponding button.
-func pinnedClaude(id string) string {
-	for _, m := range claudeChoices {
-		if strings.HasPrefix(m, "claude-"+id+"-") {
-			return m
-		}
-	}
-	return id
-}
-
 // One Gemini button per family. Keep the CLI ID on the persisted route
 // so jobs and resumes use the exact effort selected when they started.
 func menuModel(engine, id string) string {
+	if engine == "claude" && ValidModel(id) && !strings.HasPrefix(id, "claude-") {
+		return id + " (최신)"
+	}
 	if engine == agy.Name && strings.HasPrefix(id, "gemini-") {
 		base, _ := agy.SplitEffort(id)
 		return base
@@ -71,7 +58,22 @@ func agyLabel(id string) string {
 }
 
 func modelToken(m string) string { return fmt.Sprintf("m:%x", sha256.Sum256([]byte(m)))[:18] }
+
+// Recheck the recipient after asynchronous model discovery.
+func (g *Engine) ModelMenu(ctx context.Context, s telegram.Scope, cmd string, seq int64) (telegram.Menu, error) {
+	if ctx.Err() != nil || !g.routing || !g.policy().Allows(s, true) || g.admit == nil || !g.admit(s) || !g.AudienceOK(ctx, s) {
+		return telegram.Menu{}, telegram.Denied
+	}
+	return g.Picker(s, cmd, seq, "home")
+}
+
 func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) (telegram.Menu, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.picker(s, cmd, seq, action)
+}
+
+func (g *Engine) picker(s telegram.Scope, cmd string, seq int64, action string) (telegram.Menu, error) {
 	var out telegram.Menu
 	engine, model, effort, e := g.selection(s, false)
 	if e != nil {
@@ -131,6 +133,9 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		}
 	}
 	if action == "home" {
+		if g.previous != "" {
+			out.Text += "\n갱신 실패로 이전 목록 표시 · " + g.previous
+		}
 		a, b := "claude:0", "codex:0"
 		if cmd == "/backend" {
 			a, b = "b:claude", "b:codex"
@@ -172,13 +177,18 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 	}
 	family, num, ok := strings.Cut(action, ":")
 	page, err := strconv.Atoi(num)
-	models := claudeChoices
+	models := g.claudeChoices()
 	if family == "codex" {
 		models = g.codex.Models
 	} else if family == "api" {
 		models = g.api.Models
 	} else if family == agy.Name {
 		models = agyChoices(g.agy.Models)
+	}
+	if (cmd == "/model" || cmd == "/default") && action == "claude:0" && len(models) == 0 {
+		out.Text += "\nClaude 구독 목록을 확인할 수 없습니다. 기존 설정은 유지됩니다."
+		out.Keys = telegram.Keyboard{{button("‹ 뒤로", "home"), cancel}}
+		return out, nil
 	}
 	if (cmd != "/model" && cmd != "/default") || !ok || err != nil || family != "claude" && family != "codex" && family != "api" && family != agy.Name || page < 0 || page >= (len(models)+pageSize-1)/pageSize {
 		return telegram.Menu{}, telegram.Denied
@@ -187,6 +197,9 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		out.Text += "\n기본 " + family + " 모델을 고르세요."
 	} else {
 		out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
+	}
+	if family == "claude" {
+		out.Text += "\n‘최신’은 새 버전을 따라갑니다. 버전 번호를 고르면 고정됩니다."
 	}
 	if family == agy.Name {
 		out.Text += "\nGemini 추론 강도는 /reasoning 에서 변경합니다."
@@ -203,6 +216,9 @@ func (g *Engine) Picker(s telegram.Scope, cmd string, seq int64, action string) 
 		label := name
 		if family == "claude" {
 			label = claudeLabel(name)
+			if !strings.HasPrefix(name, "claude-") {
+				label = claudeLabel(name) + " 최신"
+			}
 		}
 		token := name
 		selected := name == model && engine == family
@@ -290,7 +306,7 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 			in.Command = "/default"
 			action = strings.TrimPrefix(action, "d:")
 		}
-		for _, choices := range [][]string{claudeChoices, g.codex.Models} {
+		for _, choices := range [][]string{g.claudeChoices(), g.codex.Models} {
 			for _, v := range choices {
 				if modelToken(v) == action {
 					in.Text = v
@@ -311,7 +327,7 @@ func (g *Engine) Click(ctx context.Context, uid int64, q *telegram.Callback) (te
 			return empty, none, telegram.Denied
 		}
 	default:
-		menu, err := g.Picker(in.Scope, cmd, seq, action)
+		menu, err := g.picker(in.Scope, cmd, seq, action)
 		return in.Scope, menu, err
 	}
 	if action != "x" {

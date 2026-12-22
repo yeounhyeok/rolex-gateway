@@ -56,25 +56,26 @@ func newAgent(db *store.Store, policy func() telegram.Policy, profile continuity
 			if self == nil || self.harness == nil || t.Scope.Bot != profile.Owner.Bot || t.Scope != profile.Owner && t.Scope.Kind != "topic" {
 				return nil, telegram.Denied
 			}
+			models := self.turnModels(t)
 			if t.Backend == "codex" {
-				if !self.routing || t.Slot != "codex" || t.IdentityHash != self.codex.Identity {
+				if !self.routing || t.Slot != "codex" || t.IdentityHash != models.codex.Identity {
 					return nil, telegram.Denied
 				}
 				prompt += "\n셸 호출은 max_output_tokens를 처음 800으로 두고 필요할 때 늘리세요. 독립 조회는 묶되 결과를 먼저 필터링하세요."
-				return &codex.Stream{Config: self.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Prefix: func(key string) (string, string) { return db.CodexPrefix(t, key) }, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
+				return &codex.Stream{Config: models.codex, Model: m, Effort: t.Effort, Prompt: prompt, Thread: t.Thread, Prefix: func(key string) (string, string) { return db.CodexPrefix(t, key) }, Bind: func(thread string) error { return db.BindCodex(t, thread) }}, nil
 			}
 			if t.Backend == agy.Name {
-				if !self.routing || t.Slot != agy.Name || t.IdentityHash != self.agy.Identity {
+				if !self.routing || t.Slot != agy.Name || t.IdentityHash != models.agy.Identity {
 					return nil, telegram.Denied
 				}
 				prompt += "\n독립 조회는 한 번에 묶고 각 결과는 처음 약 1,800자만 보세요. 대용량 파일은 검색한 줄 번호부터 읽고, 반복 조회는 차이만 보세요. 일시 오류 후에는 이미 실행한 작업을 확인하세요."
-				return &agy.Stream{Config: self.agy, Model: m, Prompt: prompt, Conversation: t.Thread, PromptHash: t.PromptHash, Bind: func(conversation, hash string) error { return db.BindAgy(t, conversation, hash) }}, nil
+				return &agy.Stream{Config: models.agy, Model: m, Prompt: prompt, Conversation: t.Thread, PromptHash: t.PromptHash, Bind: func(conversation, hash string) error { return db.BindAgy(t, conversation, hash) }}, nil
 			}
 			if t.Backend == claude.APIName {
 				if !self.routing || t.Slot != claude.APIName {
 					return nil, telegram.Denied
 				}
-				return self.api.Open(ctx, m, prompt, t.SessionID(), t.Resume)
+				return models.api.Open(ctx, m, prompt, t.SessionID(), t.Resume)
 			}
 			if t.Backend != "" && t.Backend != "claude" {
 				return nil, telegram.Denied
@@ -122,20 +123,21 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 		if (t.Scope.Sender != owner.Sender && !(g.yolo && g.policy().Peer(t.Scope))) || t.Scope.Bot != owner.Bot {
 			return telegram.Denied
 		}
+		models := g.turnModels(*t)
 		if t.Backend == "codex" {
-			if !g.routing || !slices.Contains(g.codex.Models, t.Model) || g.db.PinCodex(t, g.codex.Identity) != nil {
+			if !g.routing || !slices.Contains(models.codex.Models, t.Model) || g.db.PinCodex(t, models.codex.Identity) != nil {
 				return claude.ErrAccount
 			}
 			return nil
 		}
 		if t.Backend == agy.Name {
-			if !g.routing || !slices.Contains(g.agy.Models, t.Model) || agy.Blocked(g.agy.Home) || g.db.PinAgy(t, g.agy.Identity) != nil {
+			if !g.routing || !slices.Contains(models.agy.Models, t.Model) || agy.Blocked(models.agy.Home) || g.db.PinAgy(t, models.agy.Identity) != nil {
 				return claude.ErrAccount
 			}
 			return nil
 		}
 		if t.Backend == claude.APIName {
-			if !g.yolo || !g.routing || !slices.Contains(g.api.Models, t.Model) || g.db.PinAPI(t) != nil {
+			if !g.yolo || !g.routing || !slices.Contains(models.api.Models, t.Model) || g.db.PinAPI(t) != nil {
 				return claude.ErrAccount
 			}
 			return nil
@@ -145,7 +147,11 @@ func (g *Engine) dual(owner telegram.Scope, ids [2]claude.Identity, quota Quota)
 		if quota != nil && (!t.Resume || g.yolo) {
 			loads = quota(ids)
 		}
+		listed := models.offers(t.Model)
 		for i, id := range ids {
+			if listed && !slices.Contains(models.subscriptions[i].Models, t.Model) {
+				loads[i].Unavailable = true
+			}
 			choices[i] = store.Candidate{Slot: id.Name, Hash: id.Fingerprint, Load: loads[i]}
 		}
 		e := g.db.Pin(t, choices)

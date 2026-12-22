@@ -237,6 +237,10 @@ func TestCatalogTracksInstalledCLI(t *testing.T) {
 	write("gemini-helium-high\\tHelium\\n")
 	check("gemini-helium-high", 2)
 	check("gemini-helium-high", 2)
+	if _, err := Refresh(context.Background(), cfg, cache); err != nil {
+		t.Fatal(err)
+	}
+	check("gemini-helium-high", 3)
 	for _, effort := range []string{"low", "medium", "high", "xhigh"} {
 		if contextWindow("gemini-helium-"+effort) != 1048576 {
 			t.Fatal(effort)

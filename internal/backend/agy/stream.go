@@ -69,6 +69,15 @@ type modelCache struct {
 
 // A CLI update can expose new model IDs before the daily cache expires.
 func Probe(ctx context.Context, cfg Config, cache string) (Config, error) {
+	return probe(ctx, cfg, cache, false)
+}
+
+// Refresh always checks the CLI, even when only the server-side list changed.
+func Refresh(ctx context.Context, cfg Config, cache string) (Config, error) {
+	return probe(ctx, cfg, cache, true)
+}
+
+func probe(ctx context.Context, cfg Config, cache string, fresh bool) (Config, error) {
 	if !filepath.IsAbs(cfg.Binary) || !filepath.IsAbs(cfg.Home) || !filepath.IsAbs(cfg.Dir) || Blocked(cfg.Home) {
 		return Config{}, backend.ErrAccount
 	}
@@ -79,9 +88,10 @@ func Probe(ctx context.Context, cfg Config, cache string) (Config, error) {
 	}
 	stamp := info.ModTime().UnixNano()
 	var models []string
-	if b, err := os.ReadFile(cache); err == nil {
+	if !fresh {
+		b, err := os.ReadFile(cache)
 		var c modelCache
-		if json.Unmarshal(b, &c) == nil && c.BinaryMTime == stamp && c.BinarySize == info.Size() {
+		if err == nil && json.Unmarshal(b, &c) == nil && c.BinaryMTime == stamp && c.BinarySize == info.Size() {
 			if age := time.Since(time.Unix(c.At, 0)); age >= 0 && age < 24*time.Hour {
 				models = c.Models
 				for _, m := range models {
@@ -96,8 +106,16 @@ func Probe(ctx context.Context, cfg Config, cache string) (Config, error) {
 	if len(models) == 0 {
 		cmd := exec.CommandContext(ctx, cfg.Binary, "models")
 		cmd.Dir, cmd.Env = cfg.Dir, cfg.env()
+		cmd.WaitDelay = time.Second
 		out, err := cmd.Output()
 		if err != nil {
+			if exit, ok := err.(*exec.ExitError); ok {
+				s := Stream{Config: cfg}
+				_ = s.classify(string(out) + "\n" + string(exit.Stderr))
+			}
+			return Config{}, backend.ErrAccount
+		}
+		if Blocked(cfg.Home) {
 			return Config{}, backend.ErrAccount
 		}
 		models = parseModels(string(out))

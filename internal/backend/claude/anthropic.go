@@ -143,21 +143,49 @@ func LoadAPI(ctx context.Context, root, bin string) (API, error) {
 	if c.checkAPI(ctx) != nil {
 		return API{}, ErrAccount
 	}
-	var body struct{ Data []struct{ ID string } }
-	err := metadata(ctx, "/v1/models?limit=100", map[string]string{"x-api-key": key, "anthropic-version": "2023-06-01"}, &body)
+	models, err := apiModels(func(path string, page *modelPage) error {
+		return metadata(ctx, path, map[string]string{"x-api-key": key, "anthropic-version": "2023-06-01"}, page)
+	})
 	if err != nil {
-		return API{}, ErrAccount
-	}
-	var models []string
-	for _, m := range body.Data {
-		if apiModelPattern.MatchString(m.ID) && !slices.Contains(models, m.ID) {
-			models = append(models, m.ID)
-		}
-	}
-	if len(models) == 0 {
-		return API{}, ErrAccount
+		return API{}, err
 	}
 	return API{cfg: c, Models: models}, nil
+}
+
+type modelPage struct {
+	Data []struct{ ID string }
+	More bool   `json:"has_more"`
+	Last string `json:"last_id"`
+}
+
+func apiModels(fetch func(string, *modelPage) error) ([]string, error) {
+	const first = "/v1/models?limit=100"
+	path := first
+	var models []string
+	seen := make(map[string]bool)
+	for {
+		var page modelPage
+		if fetch(path, &page) != nil {
+			return nil, ErrAccount
+		}
+		for _, m := range page.Data {
+			if apiModelPattern.MatchString(m.ID) && !slices.Contains(models, m.ID) {
+				models = append(models, m.ID)
+			}
+		}
+		if !page.More {
+			break
+		}
+		if !apiModelPattern.MatchString(page.Last) || seen[page.Last] || len(seen) >= 20 {
+			return nil, ErrAccount
+		}
+		seen[page.Last] = true
+		path = first + "&after_id=" + page.Last
+	}
+	if len(models) == 0 {
+		return nil, ErrAccount
+	}
+	return models, nil
 }
 
 func (a API) Open(ctx context.Context, model, prompt, native string, resume bool) (*Client, error) {

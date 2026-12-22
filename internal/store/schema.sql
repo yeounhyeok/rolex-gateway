@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS background_seen(
  PRIMARY KEY(native,backend,session,seq));
 CREATE TABLE IF NOT EXISTS outgoing(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),folder TEXT NOT NULL UNIQUE);
 
+-- Resolve a floating selector once per request or job, including its follow-ups.
+CREATE TABLE IF NOT EXISTS resolved_models(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS route_options(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), effort TEXT NOT NULL, inherit INTEGER NOT NULL, default_for TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS default_routes ON route_options(default_for,seq) WHERE default_for<>'';
 CREATE INDEX IF NOT EXISTS scoped_history ON inbox(scope,seq);

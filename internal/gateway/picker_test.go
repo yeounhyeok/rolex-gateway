@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"rolex/internal/backend/claude"
 	"rolex/internal/backend/codex"
 	"rolex/internal/store"
 	"rolex/internal/telegram"
@@ -21,6 +22,10 @@ func TestInlineSelection(t *testing.T) {
 	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
 	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
 	must(t, g.EnableRouting(codex.Config{Default: "gpt-a", Models: []string{"gpt-a", "gpt-b", "gpt-c", "gpt-d", "gpt-e", "gpt-f", "gpt-g", "gpt-h", "gpt-nine"}}))
+	g.subscriptions[0] = claude.Catalog{
+		Models:  []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"},
+		Aliases: map[string]string{"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"},
+	}
 	input(t, g, update(1, "/model"))
 	d := deliver(t, g, 401)
 	if !d.Picker {
@@ -123,17 +128,17 @@ func TestInlineSelection(t *testing.T) {
 	m.ID = 406
 	claudeMenu, e := g.Picker(d.Scope, d.Command, d.Seq, "claude:0")
 	must(t, e)
-	for i, label := range []string{"Sonnet 5.5", "✓ Opus 5.5", "Haiku 5.5", "Fable 5.2"} {
+	for i, label := range []string{"Sonnet 최신", "Sonnet 5.5", "✓ Opus 최신", "Opus 5.5", "Haiku 최신", "Haiku 5.5", "Fable 최신", "Fable 5.2"} {
 		if claudeMenu.Keys[i/2][i%2].Text != label {
 			t.Fatal(claudeMenu.Keys)
 		}
 	}
-	if len(claudeMenu.Keys) != 3 || strings.Contains(claudeMenu.Text, "자동은") {
-		t.Fatal("floating aliases still visible")
+	if len(claudeMenu.Keys) != 5 || !strings.Contains(claudeMenu.Text, "고정") {
+		t.Fatal("missing version policy")
 	}
-	q.Data = PickerPrefix + "13:" + modelToken("opus")
+	q.Data = PickerPrefix + "13:" + modelToken("claude-unknown-70")
 	deny()
-	click(14, claudeMenu.Keys[0][0])
+	click(14, claudeMenu.Keys[0][1])
 	b, v, e = db.Route(d.Scope, "")
 	must(t, e)
 	if b != "claude" || v != "claude-sonnet-5-5" {
