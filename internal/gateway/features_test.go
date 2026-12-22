@@ -171,3 +171,88 @@ func TestLiveSearchBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestNewResetsModelAndFollowsDefaults(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "new-reset"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	g.admit = func(s telegram.Scope) bool { return s.Sender == 42 }
+	g.yolo = true
+	g.model = "claude-sonnet-5-5"
+	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{
+		Default: "gpt-fixture",
+		Models:  []string{"gpt-fixture"},
+		Efforts: map[string][]string{"gpt-fixture": {"low", "high"}},
+	}))
+	// 1. Without a personal /default, /new restores the engine default.
+	input(t, g, update(1, "/model gpt-fixture"))
+	s := deliver(t, g, 101).Scope
+	other := s
+	other.Thread++
+	check := func(scope telegram.Scope, wantBackend, wantModel, wantEffort string) {
+		t.Helper()
+		b, m, ef, err := g.selection(scope, false)
+		if err != nil || b != wantBackend || m != wantModel || ef != wantEffort {
+			t.Fatalf("got (%q,%q,%q,%v) want (%q,%q,%q)", b, m, ef, err, wantBackend, wantModel, wantEffort)
+		}
+	}
+	input(t, g, update(2, "/reasoning low"))
+	deliver(t, g, 102)
+	check(s, "codex", "gpt-fixture", "low")
+	input(t, g, update(3, "/new"))
+	check(s, "claude", g.model, "high")
+	if _, err := db.Claim(policy()); err != nil {
+		t.Fatal(err)
+	}
+	if d := deliver(t, g, 103); !strings.Contains(d.Body, "기본값") {
+		t.Fatalf("unexpected /new reply: %q", d.Body)
+	}
+
+	// 2. With a personal /default, /new resets to that default and keeps inheriting later /default updates.
+	uDef := update(4, "/default gpt-fixture")
+	uDef.Message.Thread = other.Thread
+	input(t, g, uDef)
+	deliver(t, g, 104)
+	check(s, "codex", "gpt-fixture", "high")
+
+	input(t, g, update(5, "/model claude-opus-5-5"))
+	deliver(t, g, 105)
+	input(t, g, update(6, "/reasoning max"))
+	deliver(t, g, 106)
+	check(s, "claude", "claude-opus-5-5", "max")
+
+	// Queued message before /new keeps the pre-/new model; message after /new uses the default.
+	input(t, g, update(7, "before new"))
+	input(t, g, update(8, "/new"))
+	input(t, g, update(9, "after new"))
+	tBefore, err := db.Claim(policy())
+	must(t, err)
+	if tBefore.Text != "before new" || tBefore.Backend != "claude" || tBefore.Model != "claude-opus-5-5" || tBefore.Effort != "max" {
+		t.Fatalf("queued turn before /new altered: %+v", tBefore)
+	}
+	must(t, db.Finish(tBefore, "ok", nil, true))
+	deliver(t, g, 107)
+
+	tNew, err := db.Claim(policy())
+	must(t, err)
+	if tNew.Command != "/new" {
+		t.Fatalf("expected /new next, got %+v", tNew)
+	}
+	deliver(t, g, 108)
+
+	tAfter, err := db.Claim(policy())
+	must(t, err)
+	if tAfter.Text != "after new" || tAfter.Backend != "codex" || tAfter.Model != "gpt-fixture" || tAfter.Effort != "high" {
+		t.Fatalf("turn after /new did not reset to default: %+v", tAfter)
+	}
+	must(t, db.Finish(tAfter, "ok", nil, true))
+	deliver(t, g, 109)
+
+	// Updating /default afterwards updates the topic reset by /new.
+	uDef2 := update(10, "/default claude-opus-5-5")
+	uDef2.Message.Thread = other.Thread
+	input(t, g, uDef2)
+	deliver(t, g, 110)
+	check(s, "claude", "claude-opus-5-5", "high")
+}

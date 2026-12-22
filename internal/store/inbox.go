@@ -332,25 +332,19 @@ func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action
 		}
 		state = "done"
 	case "/model", "/backend", "/default", "/reasoning":
-		if in.Backend != "" && in.Model != "" {
-			if _, e = tx.Exec("INSERT INTO route_changes(seq,scope,backend,model) VALUES(?,?,?,?)", a.Seq, skey, in.Backend, in.Model); e != nil {
-				return a, e
-			}
-			def := ""
-			if in.SaveDefault {
-				def = defaultKey(in.Scope)
-			}
-			if in.Effort != "" || in.Inherit || in.SaveDefault {
-				if _, e = tx.Exec("INSERT INTO route_options(seq,effort,inherit,default_for) VALUES(?,?,?,?)", a.Seq, in.Effort, in.Inherit || in.SaveDefault, def); e != nil {
-					return a, e
-				}
-			}
+		if e = recordRoute(tx, a.Seq, skey, in); e != nil {
+			return a, e
 		}
 		reply, state = in.Reply, "done"
 		if reply == "" {
 			return a, telegram.Denied
 		}
 	case "/skill", "/new": // processed in order on the conversation lane
+		if in.Command == "/new" {
+			if e = recordRoute(tx, a.Seq, skey, in); e != nil {
+				return a, e
+			}
+		}
 	case "/stop":
 		if in.Text == "" {
 			if _, e = tx.Exec(`UPDATE inbox SET state='closed' WHERE scope=? AND cmd='/tool' AND state='proposed'`, key); e != nil {
@@ -428,6 +422,25 @@ func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action
 	}
 	return a, tx.Commit()
 }
+func recordRoute(tx *sql.Tx, seq int64, skey string, in telegram.Input) error {
+	if in.Backend == "" || in.Model == "" {
+		return nil
+	}
+	if _, e := tx.Exec("INSERT INTO route_changes(seq,scope,backend,model) VALUES(?,?,?,?)", seq, skey, in.Backend, in.Model); e != nil {
+		return e
+	}
+	def := ""
+	if in.SaveDefault {
+		def = defaultKey(in.Scope)
+	}
+	if in.Effort != "" || in.Inherit || in.SaveDefault {
+		if _, e := tx.Exec("INSERT INTO route_options(seq,effort,inherit,default_for) VALUES(?,?,?,?)", seq, in.Effort, in.Inherit || in.SaveDefault, def); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
 func interruptChat(tx *sql.Tx, skey string, seq int64) (bool, error) {
 	r, err := tx.Exec(`UPDATE inbox SET state='redirected' WHERE session=? AND job=0 AND cmd='' AND state='running' AND seq<?`, skey, seq)
 	if err != nil {
@@ -499,7 +512,15 @@ func (s *Store) ClaimLaneResolved(policy telegram.Policy, lane Lane, resolve fun
 		if _, e = tx.Exec(`UPDATE inbox SET state='done' WHERE seq=?`, t.Seq); e != nil {
 			return t, e
 		}
-		if e = answer(tx, t.Seq, "일반 대화를 새로 시작합니다. 기존 작업은 유지됩니다."); e != nil {
+		msg := "일반 대화를 새로 시작합니다. 기존 작업은 유지됩니다."
+		var resetRoute bool
+		if e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM route_changes WHERE seq=?)`, t.Seq).Scan(&resetRoute); e != nil {
+			return t, e
+		}
+		if resetRoute {
+			msg = "일반 대화를 새로 시작하고 모델 설정도 기본값으로 되돌렸습니다. 기존 작업은 유지됩니다."
+		}
+		if e = answer(tx, t.Seq, msg); e != nil {
 			return t, e
 		}
 		return t, tx.Commit()

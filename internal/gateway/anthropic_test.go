@@ -156,9 +156,13 @@ func TestBalanceAndProviderHistory(t *testing.T) {
 		t.Fatal("paid fallback")
 	}
 	run(12, "/backend api")
-	run(13, "/new")
-	run(14, "new api")
-	if turns[len(turns)-1].Resume {
+	dNew := run(13, "/new")
+	if b, _, _, err := g.selection(dNew.Scope, false); err != nil || b != "claude" {
+		t.Fatal("expected /new to reset api route back to default, got", b, err)
+	}
+	run(14, "/backend api")
+	run(15, "new api")
+	if turns[len(turns)-1].Resume || turns[len(turns)-1].Slot != claude.APIName {
 		t.Fatal("API after reset")
 	}
 }

@@ -154,13 +154,15 @@ func (g *Engine) routeReply(in *telegram.Input) error {
 		in.Reply = active + " · " + g.modelLabel(active, m) + " · 추론 " + levelName(arg) + " 설정을 다음 요청부터 적용합니다."
 		return nil
 	}
-	if in.Command == "/model" && arg == "default" {
+	if in.Command == "/new" || in.Command == "/model" && arg == "default" {
 		b, mod, ef, err := g.selection(in.Scope, true)
 		if err != nil {
 			return err
 		}
 		in.Backend, in.Model, in.Effort, in.Inherit = b, mod, ef, true
-		in.Reply = "내 기본 설정을 따릅니다. " + b + " · " + g.modelLabel(b, mod) + " · 추론 " + levelName(ef)
+		if in.Command == "/model" {
+			in.Reply = "내 기본 설정을 따릅니다. " + b + " · " + g.modelLabel(b, mod) + " · 추론 " + levelName(ef)
+		}
 		return nil
 	}
 	save := in.Command == "/default"

@@ -146,7 +146,7 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 	if in.Command == "/usage" && !g.routing {
 		return store.Action{}, telegram.Denied
 	}
-	if g.routing && (in.Command == "/usage" || in.Command == "/default" || in.Command == "/reasoning" || in.Command == "/backend" || in.Command == "/model" || in.Command == "/status" && in.Text == "") {
+	if g.routing && (in.Command == "/usage" || in.Command == "/default" || in.Command == "/reasoning" || in.Command == "/backend" || in.Command == "/model" || in.Command == "/new" || in.Command == "/status" && in.Text == "") {
 		if e = g.routeReply(&in); e != nil {
 			return store.Action{}, e
 		}

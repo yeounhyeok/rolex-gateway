@@ -91,9 +91,12 @@ func TestScopeRouteAndHandoff(t *testing.T) {
 		t.Fatal("reset")
 	}
 	msg(10, "fresh")
-	fresh := take(10, "claude")
+	fresh := take(10, "")
 	if fresh.Native == a.Native || fresh.Resume {
 		t.Fatal("generation reused")
+	}
+	if b, m, _, e := g.selection(fresh.Scope, false); e != nil || b != "claude" || m != "sonnet" {
+		t.Fatal("route not reset on /new", b, m, e)
 	}
 	body, e = db.Handoff(fresh)
 	must(t, e)
