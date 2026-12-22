@@ -73,7 +73,7 @@ func TestInlineSelection(t *testing.T) {
 		t.Fatal("page one")
 	}
 	next := click(4, first.Keys[4][0])
-	if next.Keys[0][0].Text != "gpt-nine" {
+	if next.Keys[0][0].Text != "GPT-Nine" {
 		t.Fatal("next")
 	}
 	prev := click(5, next.Keys[1][0])
@@ -82,7 +82,7 @@ func TestInlineSelection(t *testing.T) {
 		t.Fatal("back")
 	}
 	last := click(7, next.Keys[0][0])
-	if len(last.Keys) > 0 || !strings.Contains(last.Text, "gpt-nine") {
+	if len(last.Keys) > 0 || !strings.Contains(last.Text, "GPT-Nine") {
 		t.Fatal("selection")
 	}
 	deny()
@@ -128,17 +128,19 @@ func TestInlineSelection(t *testing.T) {
 	m.ID = 406
 	claudeMenu, e := g.Picker(d.Scope, d.Command, d.Seq, "claude:0")
 	must(t, e)
-	for i, label := range []string{"Sonnet 최신", "Sonnet 5.5", "✓ Opus 최신", "Opus 5.5", "Haiku 최신", "Haiku 5.5", "Fable 최신", "Fable 5.2"} {
+	for i, label := range []string{"Sonnet 5.5", "✓ Opus 5.5", "Haiku 5.5", "Fable 5.2"} {
 		if claudeMenu.Keys[i/2][i%2].Text != label {
 			t.Fatal(claudeMenu.Keys)
 		}
 	}
-	if len(claudeMenu.Keys) != 5 || !strings.Contains(claudeMenu.Text, "고정") {
-		t.Fatal("missing version policy")
+	if len(claudeMenu.Keys) != 3 || strings.Contains(claudeMenu.Text, "최신") {
+		t.Fatal("duplicate alias rows", claudeMenu)
 	}
+	q.Data = PickerPrefix + "13:" + modelToken("opus")
+	deny()
 	q.Data = PickerPrefix + "13:" + modelToken("claude-unknown-70")
 	deny()
-	click(14, claudeMenu.Keys[0][1])
+	click(14, claudeMenu.Keys[0][0])
 	b, v, e = db.Route(d.Scope, "")
 	must(t, e)
 	if b != "claude" || v != "claude-sonnet-5-5" {

@@ -231,7 +231,8 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		limit = 72 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(parent, limit)
-	g.active[k] = run{models: g.modelCatalog, seq: t.Seq, cancel: cancel}
+	models := g.modelCatalog
+	g.active[k] = run{models: models, seq: t.Seq, cancel: cancel}
 	g.mu.Unlock()
 	defer func() {
 		cancel()
@@ -530,7 +531,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	t.Compacted = result.Compacted
 	t.LastUsage, t.Retained = result.LastUsage, result.Retained
 	if confirmed && g.routing {
-		t.ModelLabel = answerModelLabel(t.Backend, result.Model, t.Model)
+		t.ModelLabel = models.answerModelLabel(t.Backend, result.Model, t.Model)
 		t.ContextWindow = backend.ContextCap
 		if result.ContextWindow > 0 {
 			t.ContextWindow = min(t.ContextWindow, result.ContextWindow)

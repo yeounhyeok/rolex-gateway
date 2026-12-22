@@ -18,7 +18,7 @@ func subscription(id string) claude.Catalog {
 	return claude.Catalog{Models: []string{id}, Aliases: map[string]string{"opus": id}, Efforts: map[string][]string{id: {"low", "high"}}}
 }
 
-func TestModelRefreshLatestAndFixed(t *testing.T) {
+func TestModelRefreshPinnedButtonAndShortcuts(t *testing.T) {
 	db := fresh(t, filepath.Join(t.TempDir(), "models"))
 	g := New(db, policy, nil)
 	defer g.Close()
@@ -50,7 +50,7 @@ func TestModelRefreshLatestAndFixed(t *testing.T) {
 	q := telegram.Callback{ID: "select", Message: &m, From: telegram.User{ID: 42}, Data: page.Keys[0][0].Data}
 	_, reply, err := g.Click(context.Background(), 2, &q)
 	must(t, err)
-	if !strings.Contains(reply.Text, "최신") || !strings.Contains(reply.Text, "기본") {
+	if strings.Contains(reply.Text, "최신") || !strings.Contains(reply.Text, "Opus 5.9") || !strings.Contains(reply.Text, "기본") {
 		t.Fatal(reply.Text)
 	}
 	claim := func(n int64, want string) {
@@ -65,8 +65,8 @@ func TestModelRefreshLatestAndFixed(t *testing.T) {
 	}
 	claim(3, old)
 	publish(newer)
-	claim(4, newer)
-	if !slices.Equal(g.claudeChoices(), []string{"opus", newer, old}) {
+	claim(4, old)
+	if !slices.Equal(g.claudeChoices(), []string{newer, old}) {
 		t.Fatal("staggered release", g.claudeChoices())
 	}
 	input(t, g, update(5, "/model "+old))
@@ -81,7 +81,7 @@ func TestModelRefreshLatestAndFixed(t *testing.T) {
 	if !strings.Contains(stale.Text, "이전 목록") {
 		t.Fatal("failed refresh hidden")
 	}
-	for action, want := range map[string]string{"api:0": "claude-api-only", "codex:0": "gpt-b", "agy:0": "gemini-b"} {
+	for action, want := range map[string]string{"api:0": "claude-api-only", "codex:0": "GPT-B", "agy:0": "Gemini B"} {
 		page, err := g.Picker(d.Scope, d.Command, d.Seq, action)
 		must(t, err)
 		if page.Keys[0][0].Text != want || len(page.Keys[0]) != 1 {
@@ -130,5 +130,73 @@ func TestModelRefreshConcurrency(t *testing.T) {
 	wg.Wait()
 	if g.codex.Default != "gpt-1" {
 		t.Fatal("new generation not installed")
+	}
+}
+
+func TestFullModelNamesAfterRefresh(t *testing.T) {
+	db := fresh(t, filepath.Join(t.TempDir(), "names"))
+	g := New(db, policy, nil)
+	defer g.Close()
+	g.yolo = true
+	g.model = "claude-sonnet-5-5"
+	g.harness = &harness{guards: map[int64]func(context.Context) bool{-20: func(context.Context) bool { return true }}}
+	must(t, g.EnableRouting(codex.Config{}))
+	const gpt = "gpt-6.3-astra"
+	publish := func(id string) {
+		g.UpdateModels([2]claude.Catalog{subscription(id), subscription(id)},
+			codex.Config{Identity: "test", Default: gpt, Models: []string{gpt}},
+			agy.Config{}, claude.API{})
+	}
+	publish("claude-opus-5-5")
+	input(t, g, update(1, "/default opus"))
+	d := deliver(t, g, 101)
+	if !strings.Contains(d.Body, "Opus 5.5") || strings.Contains(d.Body, "최신") {
+		t.Errorf("default confirmation: %s", d.Body)
+	}
+	publish("claude-opus-5-6")
+	for _, cmd := range []string{"/model", "/default", "/reasoning", "/backend"} {
+		home, err := g.Picker(d.Scope, cmd, 2, "home")
+		must(t, err)
+		if !strings.Contains(home.Text, "Opus 5.6") || strings.Contains(home.Text, "최신") {
+			t.Errorf("home %s: %s", cmd, home.Text)
+		}
+	}
+	for _, x := range []struct{ page, label, id string }{
+		{"claude:0", "✓ Opus 5.6", "claude-opus-5-6"},
+		{"d:claude:0", "✓ Opus 5.6", "claude-opus-5-6"},
+		{"codex:0", "GPT-6.3-Astra", gpt},
+	} {
+		page, err := g.Picker(d.Scope, "/model", 2, x.page)
+		must(t, err)
+		if len(page.Keys) != 2 || len(page.Keys[0]) != 1 || page.Keys[0][0].Text != x.label || !strings.HasSuffix(page.Keys[0][0].Data, modelToken(x.id)) || strings.Contains(page.Text, "최신") {
+			t.Errorf("%s: %v", x.page, page)
+		}
+	}
+	input(t, g, update(2, "/model GPT-6.3-Astra"))
+	d = deliver(t, g, 102)
+	if !strings.Contains(d.Body, "GPT-6.3-Astra") {
+		t.Errorf("Codex: %s", d.Body)
+	}
+	v, err := db.Selection(d.Scope, false)
+	must(t, err)
+	if v.Model != gpt || v.Backend != "codex" {
+		t.Fatal(v)
+	}
+	input(t, g, update(3, "/model default"))
+	deliver(t, g, 103)
+	input(t, g, update(4, "/reasoning low"))
+	deliver(t, g, 104)
+	input(t, g, update(5, "/model claude-opus-5-6"))
+	deliver(t, g, 105)
+	publish("claude-opus-5-7")
+	v, err = db.Selection(d.Scope, false)
+	must(t, err)
+	if v.Model != "claude-opus-5-6" || v.Effort != "low" {
+		t.Fatal("lost explicit version or effort", v)
+	}
+	home, err := g.Picker(d.Scope, "/model", 6, "home")
+	must(t, err)
+	if !strings.Contains(home.Text, "현재 claude · Opus 5.6") || !strings.Contains(home.Text, "내 기본값 claude · Opus 5.7") {
+		t.Error(home.Text)
 	}
 }

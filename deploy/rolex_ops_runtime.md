@@ -52,7 +52,7 @@ Telegram `/usage`는 완료·전송된 요청의 접수 시각을 기준으로 �
 
 `/model`과 `/default`의 목록·콜백은 `internal/gateway/picker.go`, 선택과 `/reasoning`은 `routing.go`, 모델별 실행은 `internal/backend/`를 확인합니다. 신규 모델은 실제 계정 목록에 있을 때만 표시하세요. Gemini는 강도 접미사를 제외한 이름으로 한 번만 표시합니다. 선택은 지원되는 high를 우선하고 같은 모델 재선택은 현재 강도를 유지합니다. `/reasoning`의 선택 결과로 정확한 CLI ID를 저장합니다.
 
-`/model`, `/default`, `/backend` 메뉴를 열 때와 15분마다 `cmd/rolex/models.go`에서 계정별 목록을 다시 확인합니다. `ROLEX model refresh` 로그의 수치는 이번에 받은 ID 개수입니다. 조회 실패 시 해당 계정의 이전 목록을 유지합니다. Claude Code 구독은 각각의 초기화 응답, Codex는 `model/list`, 별도 과금 API는 `/v1/models`, Antigravity는 `agy models`를 사용합니다. Claude의 짧은 별칭과 ‘최신’ 버튼은 요청 시작 때 버전을 결정하고 전체 ID는 고정합니다. 후속 처리는 `resolved_models`에서 원래 요청의 버전을 확인합니다.
+`/model`, `/default`, `/backend` 메뉴를 열 때와 15분마다 `cmd/rolex/models.go`에서 계정별 목록을 다시 확인합니다. `ROLEX model refresh` 로그의 수치는 이번에 받은 ID 개수입니다. 조회 실패 시 해당 계정의 이전 목록을 유지합니다. Claude Code 구독은 각각의 초기화 응답, Codex는 `model/list`, 별도 과금 API는 `/v1/models`, Antigravity는 `agy models`를 사용합니다. 메뉴와 답변 하단의 표시 이름은 `internal/gateway/model.go`에서 확인합니다. Claude의 짧은 별칭은 계정이 알려 준 버전으로 표시하고, 같은 버전은 버튼 한 개만 노출합니다. 버튼은 실제 ID를 저장하고 별칭을 직접 입력하면 요청 시작 때 버전을 결정합니다. 후속 처리는 `resolved_models`에서 원래 요청의 버전을 확인합니다.
 
 agy의 24시간 캐시는 시작 시에만 사용합니다. 메뉴 갱신 후에도 목록이 다르면 `agy-suspended`, CLI 버전과 조회 로그를 확인하세요. 403 중지 표시는 임의로 지우지 마세요. 계정 사용량을 쓰는 실험은 별도 대화에서 짧게 실시하세요. 실제 Telegram 그룹을 테스트 대상으로 사용하지 마세요.
 

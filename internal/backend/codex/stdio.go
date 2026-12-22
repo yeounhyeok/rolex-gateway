@@ -27,6 +27,7 @@ type Config struct {
 	refresh                              *refreshGate
 	Binary, Home, Dir, Identity, Default string
 	Models                               []string
+	DisplayNames                         map[string]string
 	Efforts                              map[string][]string
 }
 type wire struct {
@@ -164,6 +165,7 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 		return Config{}, backend.ErrAccount
 	}
 	cfg.Models = nil
+	cfg.DisplayNames = make(map[string]string)
 	cfg.Efforts = map[string][]string{}
 	cfg.Default = ""
 	params := obj{}
@@ -171,7 +173,7 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 	for {
 		var page struct {
 			Data []struct {
-				Model                     string
+				Model, DisplayName        string
 				IsDefault, Hidden         bool
 				SupportedReasoningEfforts []struct{ ReasoningEffort string }
 			}
@@ -185,6 +187,10 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 				continue
 			}
 			cfg.Models = append(cfg.Models, x.Model)
+			// Preserve provider spelling only for labels identifying the full ID.
+			if strings.HasPrefix(x.DisplayName, "GPT-") && strings.EqualFold(strings.ReplaceAll(x.DisplayName, " ", "-"), x.Model) {
+				cfg.DisplayNames[x.Model] = x.DisplayName
+			}
 			for _, v := range x.SupportedReasoningEfforts {
 				switch v.ReasoningEffort {
 				case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":

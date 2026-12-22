@@ -346,7 +346,7 @@ for raw in sys.stdin:
 	}
 	member.From = telegram.User{ID: 44}
 	member.Text = "/model gpt-test"
-	if !strings.Contains(out(member, true), "gpt-test") {
+	if !strings.Contains(out(member, true), "GPT-Test") {
 		t.Fatal("member codex switch")
 	}
 	if !strings.Contains(out(member, true), "사용 중") {
@@ -354,7 +354,7 @@ for raw in sys.stdin:
 	}
 	checkOwner := msg
 	checkOwner.Text = "/status"
-	if strings.Contains(out(checkOwner, true), "gpt-test") {
+	if strings.Contains(strings.ToLower(out(checkOwner, true)), "gpt-test") {
 		t.Fatal("member changed owner model")
 	}
 	member.Chat.ID = -10

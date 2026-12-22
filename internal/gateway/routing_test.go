@@ -42,7 +42,7 @@ func TestScopeRouteAndHandoff(t *testing.T) {
 	other.Message.Thread = 9
 	input(t, g, other)
 	a := take(1, "")
-	a.ModelLabel = answerModelLabel("claude", "claude-sonnet-5-5", "sonnet")
+	a.ModelLabel = g.answerModelLabel("claude", "claude-sonnet-5-5", "sonnet")
 	must(t, db.Finish(a, "alpha-ok", nil, true))
 	for id := int64(1); id <= 4; id++ {
 		d, e := db.TakeDelivery()
@@ -50,7 +50,7 @@ func TestScopeRouteAndHandoff(t *testing.T) {
 		if d.Seq == 1 && (d.ModelLabel != "Claude Sonnet 5.5" || d.Body != "alpha-ok") || d.Seq != 1 && d.ModelLabel != "" {
 			t.Fatal("model label crossed replies", d)
 		}
-		if d.Seq == 4 && !strings.Contains(d.Body, "gpt-other") || d.Seq == 6 && !strings.Contains(d.Body, "claude · sonnet") {
+		if d.Seq == 4 && !strings.Contains(d.Body, "GPT-Other") || d.Seq == 6 && !strings.Contains(d.Body, "claude · Sonnet") {
 			t.Fatal(d.Body)
 		}
 		must(t, db.CompleteDelivery(d, id, false))

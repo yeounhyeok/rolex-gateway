@@ -55,10 +55,10 @@ func TestAnthropicPickerAndIsolation(t *testing.T) {
 		}
 		return out
 	}
-	if v := menu("/backend"); !strings.Contains(v.Text, claude.APIDefault) || !strings.Contains(v.Text, "별도 과금") {
+	if v := menu("/backend"); !strings.Contains(v.Text, "Sonnet 5.5") || !strings.Contains(v.Text, "별도 과금") {
 		t.Fatal(v)
 	}
-	if v := menu("/model"); !strings.Contains(v.Text, "claude-haiku-5-5") {
+	if v := menu("/model"); !strings.Contains(v.Text, "Haiku 5.5") {
 		t.Fatal(v)
 	}
 	if v := send("/status"); !strings.Contains(v.Body, claude.APIName) {
@@ -67,13 +67,13 @@ func TestAnthropicPickerAndIsolation(t *testing.T) {
 	if v := send("/model api:unknown"); !strings.Contains(v.Body, "유지") {
 		t.Fatal(v)
 	}
-	if v := send("/model claude-sonnet-5-5"); !strings.Contains(v.Body, "claude · claude-sonnet-5-5") {
+	if v := send("/model claude-sonnet-5-5"); !strings.Contains(v.Body, "claude · Sonnet 5.5") {
 		t.Fatal(v)
 	}
-	if v := send("/backend anthropic-api"); !strings.Contains(v.Body, "claude-haiku-5-5") {
+	if v := send("/backend anthropic-api"); !strings.Contains(v.Body, "Haiku 5.5") {
 		t.Fatal(v)
 	}
-	if label := answerModelLabel(claude.APIName, claude.APIDefault, ""); label != "Anthropic API · Sonnet 5.5" {
+	if label := g.answerModelLabel(claude.APIName, claude.APIDefault, ""); label != "Anthropic API · Sonnet 5.5" {
 		t.Fatal(label)
 	}
 	g.api = claude.API{}

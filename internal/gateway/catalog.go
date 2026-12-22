@@ -40,6 +40,7 @@ func (g *Engine) UpdateModels(sub [2]claude.Catalog, c codex.Config, a agy.Confi
 		} else {
 			// Keep the shared authentication refresh gate for this login.
 			g.codex.Models, g.codex.Efforts, g.codex.Default = c.Models, c.Efforts, c.Default
+			g.codex.DisplayNames = c.DisplayNames
 		}
 	} else if len(g.codex.Models) > 0 {
 		previous = append(previous, "Codex")
@@ -68,7 +69,7 @@ func (g *Engine) turnModels(t store.Turn) modelCatalog {
 	return g.modelCatalog
 }
 
-// An alias is offered only by a subscription reporting its resolved id.
+// Resolve a text shortcut only against the subscription that reported it.
 // For staggered rollouts compare numeric versions of that same alias only.
 func newerClaude(a, b string) bool {
 	x, y := claudeVersion.FindStringSubmatch(a), claudeVersion.FindStringSubmatch(b)
@@ -104,8 +105,8 @@ func (c modelCatalog) resolveModel(engine, model string) string {
 func (c modelCatalog) claudeChoices() []string {
 	var choices []string
 	for _, name := range []string{"sonnet", "opus", "haiku", "fable"} {
-		if id := c.resolveModel("claude", name); id != name {
-			choices = append(choices, name, id)
+		if id := c.resolveModel("claude", name); id != name && !slices.Contains(choices, id) {
+			choices = append(choices, id)
 		}
 	}
 	for _, sub := range c.subscriptions {

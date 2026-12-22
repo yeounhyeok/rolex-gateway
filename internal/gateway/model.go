@@ -2,12 +2,14 @@ package gateway
 
 import (
 	"regexp"
+	"rolex/internal/backend/agy"
+	"rolex/internal/backend/claude"
 	"rolex/internal/telegram"
 	"strings"
 )
 
 var modelName = regexp.MustCompile(`^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.\-]{2,40})$`)
-var claudeVersion = regexp.MustCompile(`^claude-(sonnet|opus|haiku|fable)-([0-9]{1,2})(?:-([0-9]{1,2}))?(-[0-9]{8})?$`)
+var claudeVersion = regexp.MustCompile(`^claude-([a-z][a-z0-9]*)-([0-9]{1,2})(?:-([0-9]{1,2}))?(-[0-9]{8})?$`)
 var agyModel = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{2,80}$`)
 var gptModel = regexp.MustCompile(`^gpt-[A-Za-z0-9.-]{1,60}$`)
 
@@ -25,17 +27,57 @@ func claudeLabel(id string) string {
 	return id
 }
 
-func answerModelLabel(engine, actual, selected string) string {
+// Derive a complete label from an ASCII model ID when the provider
+// supplies no display name. Never use these labels as route or callback IDs.
+func modelWords(id, sep string) string {
+	parts := strings.Split(id, "-")
+	for i, part := range parts {
+		if len(part) > 0 && part[0] >= 'a' && part[0] <= 'z' {
+			parts[i] = strings.ToUpper(part[:1]) + part[1:]
+		}
+	}
+	return strings.Join(parts, sep)
+}
+
+func (c modelCatalog) modelLabel(engine, id string) string {
+	switch engine {
+	case "claude", claude.APIName:
+		return claudeLabel(c.resolveModel(engine, id))
+	case "codex":
+		if name := c.codex.DisplayNames[id]; name != "" {
+			return name
+		}
+		if gptModel.MatchString(id) {
+			return "GPT-" + modelWords(strings.TrimPrefix(id, "gpt-"), "-")
+		}
+	case agy.Name:
+		base, _ := agy.SplitEffort(id)
+		switch {
+		case base == "gemini-pro-orchestrator":
+			return "Gemini Pro Orchestrator (Carbon)"
+		case strings.HasPrefix(base, "gemini-"):
+			return modelWords(base, " ")
+		case strings.HasPrefix(base, "claude-"):
+			return claudeLabel(base)
+		case gptModel.MatchString(base):
+			return c.modelLabel("codex", base)
+		}
+		return base
+	}
+	return id
+}
+
+func (c modelCatalog) answerModelLabel(engine, actual, selected string) string {
 	format := func(id string) string {
 		switch {
-		case engine == "anthropic-api" && ValidModel(id):
-			return "Anthropic API · " + claudeLabel(id)
+		case engine == claude.APIName && ValidModel(id):
+			return "Anthropic API · " + c.modelLabel(engine, id)
 		case engine == "claude" && ValidModel(id):
-			return "Claude " + strings.TrimPrefix(claudeLabel(id), "claude-")
-		case engine == "agy" && agyModel.MatchString(id):
-			return "Antigravity · " + id
+			return "Claude " + strings.TrimPrefix(c.modelLabel(engine, id), "claude-")
+		case engine == agy.Name && agyModel.MatchString(id):
+			return "Antigravity · " + c.modelLabel(engine, id)
 		case engine == "codex" && gptModel.MatchString(id):
-			return "Codex · GPT-" + strings.TrimPrefix(id, "gpt-")
+			return "Codex · " + c.modelLabel(engine, id)
 		}
 		return ""
 	}

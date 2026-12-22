@@ -52,7 +52,7 @@ func TestAgyRouteConversationAndHandoff(t *testing.T) {
 		replies[d.Seq] = d.Body
 		must(t, db.CompleteDelivery(d, id, false))
 	}
-	if !strings.Contains(replies[2], "agy · gemini-a") || !strings.Contains(replies[4], "agy · gemini-b") {
+	if !strings.Contains(replies[2], "agy · Gemini A") || !strings.Contains(replies[4], "agy · Gemini B") {
 		t.Fatal(replies)
 	}
 	if !strings.Contains(replies[6], "Antigravity 연결 또는 모델을 확인") {
@@ -160,23 +160,23 @@ func TestAgyPickerAndStatus(t *testing.T) {
 		}
 		out := click(button)
 		if cmd == "/model" {
-			if !strings.Contains(out.Keys[0][1].Text, "claude-opus-5-5-low") {
+			if !strings.Contains(out.Keys[0][1].Text, "Opus 5.5 · low") {
 				t.Fatal(out)
 			}
 			out = click(out.Keys[0][1])
 		}
 		return out
 	}
-	if v := menu("/backend"); !strings.Contains(v.Text, "agy · gemini-a") {
+	if v := menu("/backend"); !strings.Contains(v.Text, "agy · Gemini A") {
 		t.Fatal(v)
 	}
-	if v := menu("/model"); !strings.Contains(v.Text, "agy · claude-opus-5-5-low") {
+	if v := menu("/model"); !strings.Contains(v.Text, "agy · Opus 5.5 · 추론 low") {
 		t.Fatal(v)
 	}
 	if v := send("/status"); !strings.Contains(v.Body, "agy · ") {
 		t.Fatal(v)
 	}
-	if label := answerModelLabel(agy.Name, "gemini-a", ""); label != "Antigravity · gemini-a" {
+	if label := g.answerModelLabel(agy.Name, "gemini-a", ""); label != "Antigravity · Gemini A" {
 		t.Fatal(label)
 	}
 	g.agy = agy.Config{}

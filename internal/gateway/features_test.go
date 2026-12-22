@@ -23,7 +23,7 @@ func TestReasoningDefaultsAndIsolation(t *testing.T) {
 	d := deliver(t, g, 101)
 	m, e := g.Picker(d.Scope, d.Command, d.Seq, "home")
 	must(t, e)
-	if !strings.Contains(m.Text, "5-5 · 추론 high") || !d.Picker {
+	if !strings.Contains(m.Text, "Sonnet 5.5 · 추론 high") || !d.Picker {
 		t.Fatal(m)
 	}
 	msg := update(1, "").Message

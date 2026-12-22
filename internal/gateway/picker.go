@@ -17,11 +17,8 @@ const pageSize = 8
 
 // One Gemini button per family. Keep the CLI ID on the persisted route
 // so jobs and resumes use the exact effort selected when they started.
-func menuModel(engine, id string) string {
-	if engine == "claude" && ValidModel(id) && !strings.HasPrefix(id, "claude-") {
-		return id + " (최신)"
-	}
-	if engine == agy.Name && strings.HasPrefix(id, "gemini-") {
+func agyMenuID(id string) string {
+	if strings.HasPrefix(id, "gemini-") {
 		base, _ := agy.SplitEffort(id)
 		return base
 	}
@@ -31,30 +28,12 @@ func menuModel(engine, id string) string {
 func agyChoices(ids []string) []string {
 	var choices []string
 	for _, id := range ids {
-		base := menuModel(agy.Name, id)
+		base := agyMenuID(id)
 		if !slices.Contains(choices, base) {
 			choices = append(choices, base)
 		}
 	}
 	return choices
-}
-
-func agyLabel(id string) string {
-	switch id {
-	case "gemini-helium":
-		return "Gemini Helium"
-	case "gemini-4-hydrogen":
-		return "Gemini Hydrogen"
-	case "gemini-4-carbon":
-		return "Gemini Carbon"
-	case "gemini-4-neon":
-		return "Gemini Neon"
-	case "gemini-pro-orchestrator":
-		return "Orchestrator (Carbon)"
-	case "gemini-pro-orchestrator-neon":
-		return "Orchestrator (Neon)"
-	}
-	return id
 }
 
 func modelToken(m string) string { return fmt.Sprintf("m:%x", sha256.Sum256([]byte(m)))[:18] }
@@ -102,7 +81,7 @@ func (g *Engine) picker(s telegram.Scope, cmd string, seq int64, action string) 
 		return label
 	}
 	cancel := button("닫기", "x")
-	out.Text = "현재 " + engine + " · " + menuModel(engine, model) + " · 추론 " + levelName(effort)
+	out.Text = "현재 " + engine + " · " + g.modelLabel(engine, model) + " · 추론 " + levelName(effort)
 	if cmd == "/reasoning" {
 		if action != "home" {
 			return telegram.Menu{}, telegram.Denied
@@ -127,8 +106,9 @@ func (g *Engine) picker(s telegram.Scope, cmd string, seq int64, action string) 
 		if err != nil {
 			return out, err
 		}
-		out.Text += "\n내 기본값 " + b + " · " + menuModel(b, m) + " · 추론 " + levelName(f)
+		out.Text += "\n내 기본값 " + b + " · " + g.modelLabel(b, m) + " · 추론 " + levelName(f)
 		if cmd == "/default" {
+			engine, model = b, m
 			out.Text += "\n내 기본값 변경 · 현재 대화와 모델을 따로 고르지 않은 내 대화에 적용됩니다."
 		}
 	}
@@ -198,14 +178,15 @@ func (g *Engine) picker(s telegram.Scope, cmd string, seq int64, action string) 
 	} else {
 		out.Text += "\n" + family + " 모델을 선택하세요. 이 대화에만 적용됩니다."
 	}
-	if family == "claude" {
-		out.Text += "\n‘최신’은 새 버전을 따라갑니다. 버전 번호를 고르면 고정됩니다."
-	}
 	if family == agy.Name {
 		out.Text += "\nGemini 추론 강도는 /reasoning 에서 변경합니다."
 	}
 	if family == "api" {
 		out.Text += "\nAnthropic API · 구독과 별도 과금"
+	}
+	current := g.resolveModel(engine, model)
+	if engine == agy.Name {
+		current = agyMenuID(current)
 	}
 	for i := page * pageSize; i < min(len(models), (page+1)*pageSize); i++ {
 		if i%2 == 0 {
@@ -213,25 +194,21 @@ func (g *Engine) picker(s telegram.Scope, cmd string, seq int64, action string) 
 		}
 		j := len(out.Keys) - 1
 		name := models[i]
-		label := name
-		if family == "claude" {
-			label = claudeLabel(name)
-			if !strings.HasPrefix(name, "claude-") {
-				label = claudeLabel(name) + " 최신"
+		provider, token := family, name
+		switch family {
+		case "api":
+			provider, token = claude.APIName, "api:"+name
+		case agy.Name:
+			token = "agy:" + name
+		}
+		label := g.modelLabel(provider, name)
+		if provider == agy.Name {
+			// Non-Gemini models still have one button for each CLI effort.
+			if _, level := agy.SplitEffort(name); level != "" {
+				label += " · " + level
 			}
 		}
-		token := name
-		selected := name == model && engine == family
-		if family == "api" {
-			token = "api:" + name
-			label = claudeLabel(name)
-			selected = name == model && engine == claude.APIName
-		}
-		if family == agy.Name {
-			token = "agy:" + name
-			label = agyLabel(name)
-			selected = engine == agy.Name && name == menuModel(engine, model)
-		}
+		selected := engine == provider && name == current
 		out.Keys[j] = append(out.Keys[j], button(mark(label, selected), modelToken(token)))
 	}
 	if len(models) > pageSize {
