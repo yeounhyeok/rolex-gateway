@@ -98,13 +98,14 @@ func (s *Store) repeatedCost(t Turn, prev, now, at, size int64, stats []byte) bo
 	var n int64
 	err := s.db.QueryRow(`SELECT m.last_input,u.stats FROM confirmed_turns c
  JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN context_samples m USING(seq) JOIN usage u USING(seq)
- WHERE c.native=? AND c.backend=? AND i.session=? AND i.state='done' AND i.cmd='' AND i.job=0
+ LEFT JOIN turn_order to1 ON to1.seq=c.seq
+ WHERE c.native=? AND c.backend=? AND i.session=? AND i.state='done' AND (i.cmd='' OR i.cmd='/job') AND i.job=0
  AND o.state='sent' AND m.compacted=0 AND m.completed<=?
- AND c.seq=(SELECT max(seq) FROM confirmed_turns WHERE native=? AND seq<?)
- AND c.seq>=? AND NOT EXISTS(SELECT 1 FROM inbox LEFT JOIN turn_metrics z USING(seq)
+ AND c.seq=(SELECT c2.seq FROM confirmed_turns c2 LEFT JOIN turn_order to2 ON to2.seq=c2.seq WHERE c2.native=? AND coalesce(to2.ord,c2.seq)<coalesce((SELECT ord FROM turn_order WHERE seq=?),?) ORDER BY coalesce(to2.ord,c2.seq) DESC LIMIT 1)
+ AND coalesce(to1.ord,c.seq)>=coalesce((SELECT ord FROM turn_order WHERE seq=?),?) AND NOT EXISTS(SELECT 1 FROM inbox LEFT JOIN turn_metrics z USING(seq)
    WHERE seq=? AND (created>? OR (z.corrected=1 AND created>?)))
- AND NOT EXISTS(SELECT 1 FROM inbox WHERE session=? AND job=0 AND seq>c.seq AND seq<? AND cmd IN ('','/new','/stop','/skill'))`,
-		t.Native, t.HistoryBackend(), t.Scope.SessionKey(), at, t.Native, prev, t.floor, t.floor, now-3600, now-86400, t.Scope.SessionKey(), prev).Scan(&n, &before)
+ AND NOT EXISTS(SELECT 1 FROM inbox x LEFT JOIN turn_order to3 ON to3.seq=x.seq WHERE x.session=? AND x.job=0 AND coalesce(to3.ord,x.seq)>coalesce(to1.ord,c.seq) AND coalesce(to3.ord,x.seq)<coalesce((SELECT ord FROM turn_order WHERE seq=?),?) AND (x.cmd IN ('','/new','/stop','/skill') OR (x.cmd='/job' AND x.state<>'background')))`,
+		t.Native, t.HistoryBackend(), t.Scope.SessionKey(), at, t.Native, prev, prev, t.floor, t.floor, t.floor, now-3600, now-86400, t.Scope.SessionKey(), prev, prev).Scan(&n, &before)
 	return err == nil && expensiveWindow(t.Backend, n, before)
 }
 
@@ -126,12 +127,15 @@ func (s *Store) PrepareSegment(t *Turn) error {
 			}
 			// Bind happens before turn/start. If the first request was
 			// interrupted, there may be no user input in that thread yet.
-			var last int64
-			if err := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM confirmed_turns WHERE native=? AND backend=?", t.Native, t.HistoryBackend()).Scan(&last); err != nil {
+			var lastSeq, lastOrd, floorOrd int64
+			if err := s.db.QueryRow(`SELECT coalesce(c.seq,0),coalesce(to1.ord,c.seq,0),coalesce((SELECT ord FROM turn_order WHERE seq=?),?)
+ FROM (SELECT 1) LEFT JOIN confirmed_turns c ON c.native=? AND c.backend=?
+ LEFT JOIN turn_order to1 ON to1.seq=c.seq
+ ORDER BY coalesce(to1.ord,c.seq) DESC LIMIT 1`, t.floor, t.floor, t.Native, t.HistoryBackend()).Scan(&lastSeq, &lastOrd, &floorOrd); err != nil {
 				return err
 			}
-			if last > 0 && last < t.floor && t.Command == "" {
-				t.Bridge, err = s.localBridge(*t, last)
+			if lastSeq > 0 && lastOrd < floorOrd && t.Command == "" {
+				t.Bridge, err = s.localBridge(*t, lastSeq)
 				return err
 			}
 		} else {
@@ -141,19 +145,21 @@ func (s *Store) PrepareSegment(t *Turn) error {
 	if !independent(*t) {
 		return nil
 	}
+	ord := t.orderSeq()
 	var prev int64
 	var stats []byte
 	var at, now, size int64
 	var compacted bool
 	err = s.db.QueryRow(`SELECT c.seq,coalesce(m.last_input,0),coalesce(m.completed,0),coalesce(m.compacted,0),u.stats,unixepoch()
  FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN usage u USING(seq)
- LEFT JOIN context_samples m USING(seq)
- WHERE c.native=? AND c.backend=? AND i.session=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent'
- AND c.seq>=? AND c.seq=(SELECT max(seq) FROM confirmed_turns WHERE native=?)
- AND c.seq<? AND NOT EXISTS(SELECT 1 FROM chat_flags WHERE seq=?)
- AND NOT EXISTS(SELECT 1 FROM inbox x WHERE x.session=i.session AND x.job=0 AND x.seq>c.seq AND x.seq<? AND x.cmd IN ('','/new','/stop','/skill'))
- AND NOT EXISTS(SELECT 1 FROM inbox j WHERE j.session=i.session AND j.job>0 AND j.state IN ('running','queued','background'))`,
-		t.Native, t.HistoryBackend(), t.Scope.SessionKey(), t.floor, t.Native, t.Seq, t.Seq, t.Seq).Scan(&prev, &size, &at, &compacted, &stats, &now)
+ LEFT JOIN context_samples m USING(seq) LEFT JOIN turn_order to1 ON to1.seq=c.seq
+ WHERE c.native=? AND c.backend=? AND i.session=? AND i.job=0 AND (i.cmd='' OR i.cmd='/job') AND i.state='done' AND o.state='sent'
+ AND coalesce(to1.ord,c.seq)>=coalesce((SELECT ord FROM turn_order WHERE seq=?),?)
+ AND c.seq=(SELECT c2.seq FROM confirmed_turns c2 LEFT JOIN turn_order to2 ON to2.seq=c2.seq WHERE c2.native=? ORDER BY coalesce(to2.ord,c2.seq) DESC LIMIT 1)
+ AND coalesce(to1.ord,c.seq)<? AND NOT EXISTS(SELECT 1 FROM chat_flags WHERE seq=?)
+ AND NOT EXISTS(SELECT 1 FROM inbox x LEFT JOIN turn_order to3 ON to3.seq=x.seq WHERE x.session=i.session AND x.job=0 AND coalesce(to3.ord,x.seq)>coalesce(to1.ord,c.seq) AND coalesce(to3.ord,x.seq)<? AND (x.cmd IN ('','/new','/stop','/skill') OR (x.cmd='/job' AND x.state<>'background')))
+ AND NOT EXISTS(SELECT 1 FROM inbox j WHERE j.session=i.session AND (j.job>0 OR j.cmd='/job') AND j.state IN ('running','queued','background'))`,
+		t.Native, t.HistoryBackend(), t.Scope.SessionKey(), t.floor, t.floor, t.Native, ord, t.Seq, ord).Scan(&prev, &size, &at, &compacted, &stats, &now)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -195,9 +201,11 @@ func (s *Store) PrepareSegment(t *Turn) error {
 }
 
 func (s *Store) localBridge(t Turn, prev int64) (string, error) {
-	rows, err := s.db.Query(`SELECT c.seq,i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
- WHERE c.native=? AND i.session=? AND i.job=0 AND i.cmd='' AND i.state='done' AND o.state='sent' AND c.seq<=?
- ORDER BY c.seq DESC LIMIT 3`, t.Native, t.Scope.SessionKey(), prev)
+	rows, err := s.db.Query(`SELECT c.seq,i.cmd,i.body,o.body FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
+ LEFT JOIN turn_order to1 ON to1.seq=c.seq
+ WHERE c.native=? AND i.session=? AND i.job=0 AND (i.cmd='' OR i.cmd='/job') AND i.state='done' AND o.state='sent'
+ AND coalesce(to1.ord,c.seq)<=coalesce((SELECT ord FROM turn_order WHERE seq=?),?)
+ ORDER BY coalesce(to1.ord,c.seq) DESC LIMIT 3`, t.Native, t.Scope.SessionKey(), prev, prev)
 	if err != nil {
 		return "", err
 	}
@@ -205,9 +213,14 @@ func (s *Store) localBridge(t Turn, prev int64) (string, error) {
 	var parts []string
 	for rows.Next() {
 		var seq int64
-		var q, a string
-		if err = rows.Scan(&seq, &q, &a); err != nil {
+		var cmd, q, a string
+		if err = rows.Scan(&seq, &cmd, &q, &a); err != nil {
 			return "", err
+		}
+		if cmd == "/job" {
+			if _, handoff, ok := strings.Cut(q, "\n인계 내용 · "); ok {
+				q = "[백그라운드 후속] " + handoff
+			}
 		}
 		if credential.MatchString(q) || credential.MatchString(a) || strings.ContainsRune(q+a, 0) {
 			if seq == prev {

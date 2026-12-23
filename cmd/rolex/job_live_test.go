@@ -28,7 +28,7 @@ func checkLiveHandoff(t *testing.T, ctx context.Context, dir string, g *gateway.
 	must(err)
 	defer inspect.Close()
 	_, err = inspect.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
-        SELECT 222,bot,-222,scope,session,222,'/job','background fixture',src,'background' FROM inbox WHERE seq=?;
+        SELECT 222,bot,-222,scope,session,0,'/job','background fixture',src,'background' FROM inbox WHERE seq=?;
         INSERT INTO background(seq,parent,anchor,token,result) VALUES(222,?,?,'fixture',0)`, parent.Seq, parent.Seq, parent.Seq)
 	must(err)
 	must(db.CloseBackground(store.Background{Seq: 222, Token: "fixture", Finished: true}))
@@ -42,7 +42,7 @@ func checkLiveHandoff(t *testing.T, ctx context.Context, dir string, g *gateway.
 		time.Sleep(10 * time.Millisecond)
 	}
 	l := g.LiveFor(222)
-	if l == nil || !l.Followup || l.Job != 222 || l.View().ToolCount != 17 || !l.View().Done.IsZero() {
+	if l == nil || !l.Followup || l.Job != 0 || l.Seq != 222 || l.View().ToolCount != 17 || !l.View().Done.IsZero() {
 		t.Fatal("missing live handoff")
 	}
 	_, err = inspect.Exec("UPDATE job_clock SET due=unixepoch()-1 WHERE seq=222")
@@ -61,7 +61,7 @@ func checkLiveHandoff(t *testing.T, ctx context.Context, dir string, g *gateway.
 	if _, err := db.TakeDelivery(); err != sql.ErrNoRows {
 		t.Fatal("duplicate job heartbeat", err)
 	}
-	wrong := store.Delivery{Seq: 222, Job: 222, Scope: l.Scope, Source: l.Source, ProgressID: 1}
+	wrong := store.Delivery{Seq: 222, Job: 0, Scope: l.Scope, Source: l.Source, ProgressID: 1}
 	if finishLive(ctx, g, &wire, &wrong) != 0 || g.LiveFor(222) == nil {
 		t.Fatal("progress consumed live preview")
 	}
@@ -69,7 +69,7 @@ func checkLiveHandoff(t *testing.T, ctx context.Context, dir string, g *gateway.
 	must(<-done)
 	must(g.Deliver(ctx, func(ctx context.Context, d store.Delivery) (int64, error) {
 		id := finishLive(ctx, g, &wire, &d)
-		if id != l.Msg || d.Job != 222 || d.Scope != parent.Scope || d.Source != parent.Source {
+		if id != l.Msg || d.Job != 0 || d.Seq != 222 || d.Scope != parent.Scope || d.Source != parent.Source {
 			t.Fatal("wrong destination")
 		}
 		return id, nil

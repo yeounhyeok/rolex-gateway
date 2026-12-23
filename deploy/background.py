@@ -54,8 +54,8 @@ def reserve(root, parent, after, args, policy=None):
         cols = {row[1] for row in db.execute('PRAGMA table_info(inbox)').fetchall()}
         has_session = 'session' in cols
         sess_expr = 'i.session' if has_session else 'i.scope'
-        source = db.execute(f"""SELECT bot,scope,{sess_expr},src,coalesce(b.anchor,nullif(i.job,0),i.seq)
-             FROM inbox i LEFT JOIN background b ON b.seq=i.job
+        source = db.execute(f"""SELECT bot,scope,{sess_expr},src,i.job,coalesce(b.anchor,nullif(i.job,0),i.seq)
+             FROM inbox i LEFT JOIN background b ON b.seq=i.seq
              WHERE i.seq=? AND state='running' AND cmd IN ('','/job','/continue','/skill')
              AND EXISTS(SELECT 1 FROM turn_account t WHERE t.seq=i.seq)""", (parent,)).fetchone()
         if not source:
@@ -63,7 +63,7 @@ def reserve(root, parent, after, args, policy=None):
         old = db.execute('SELECT seq FROM background WHERE token=?', (token,)).fetchone()
         if old:
             raise SystemExit(f'Already registered #{old[0]}. Check /jobs. Do not relaunch.')
-        bot, scope, session, src, anchor = source
+        bot, scope, session, src, job, anchor = source
         # A second turn in the same chat may be looking at the same command.
         # BEGIN IMMEDIATE makes this check and registration indivisible.
         meta = db.execute("SELECT 1 FROM sqlite_master WHERE name='background_meta'").fetchone()
@@ -79,11 +79,11 @@ def reserve(root, parent, after, args, policy=None):
         if has_session:
             db.execute("""INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
                  VALUES(?,?,?,?,?,?,'/job',?,?,'background')""",
-                       (seq, bot, -seq, scope, session, seq, after, src))
+                       (seq, bot, -seq, scope, session, job, after, src))
         else:
             db.execute("""INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state)
                  VALUES(?,?,?,?,?,'/job',?,?,'background')""",
-                       (seq, bot, -seq, scope, seq, after, src))
+                       (seq, bot, -seq, scope, job, after, src))
         db.execute('INSERT INTO background(seq,parent,anchor,token) VALUES(?,?,?,?)',
                    (seq, parent, anchor, token))
         if meta:

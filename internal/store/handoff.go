@@ -58,20 +58,22 @@ func (s *Store) readHandoff(t Turn) (string, bool, error) {
 	if t.Bridge != "" {
 		return t.Bridge, false, nil
 	}
-	if t.Job != 0 || (t.Command != "" && t.Command != "/skill") || t.Backend == "" {
+	if t.Job != 0 || (t.Command != "" && t.Command != "/skill" && !(t.Command == "/job" && t.Followup)) || t.Backend == "" {
 		return "", false, nil
 	}
 	history := t.HistoryBackend()
+	ord := t.orderSeq()
 	rows, err := s.db.Query(`SELECT i.seq,i.cmd,i.body,o.body,o.state,
 	  coalesce((SELECT group_concat(body,char(10)||char(10)) FROM (
 	    SELECT m.body FROM chat_merges x JOIN inbox m ON m.seq=x.seq
 	    WHERE x.parent=i.seq AND m.scope=i.scope AND m.job=0 AND m.cmd='' AND m.state='merged' ORDER BY x.seq
 	  )),'')
 	FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq)
-	WHERE c.native=? AND i.session=? AND i.job=0 AND i.cmd IN ('','/skill') AND i.state='done'
-	AND o.state IN ('sent','sending','pending') AND c.backend!=? AND c.seq<?
-	AND c.seq>coalesce((SELECT max(seq) FROM confirmed_turns WHERE native=? AND backend=? AND seq<?),0)
-	ORDER BY c.seq DESC LIMIT 6`, t.Native, t.Scope.SessionKey(), history, t.Seq, t.Native, history, t.Seq)
+	LEFT JOIN turn_order to1 ON to1.seq=c.seq
+	WHERE c.native=? AND i.session=? AND i.job=0 AND i.cmd IN ('','/skill','/job') AND i.state='done'
+	AND o.state IN ('sent','sending','pending') AND c.backend!=? AND coalesce(to1.ord,c.seq)<?
+	AND coalesce(to1.ord,c.seq)>coalesce((SELECT max(coalesce(to2.ord,c2.seq)) FROM confirmed_turns c2 LEFT JOIN turn_order to2 ON to2.seq=c2.seq WHERE c2.native=? AND c2.backend=? AND coalesce(to2.ord,c2.seq)<?),0)
+	ORDER BY coalesce(to1.ord,c.seq) DESC LIMIT 6`, t.Native, t.Scope.SessionKey(), history, ord, t.Native, history, ord)
 	if err != nil {
 		return "", false, err
 	}
@@ -88,6 +90,10 @@ func (s *Store) readHandoff(t Turn) (string, bool, error) {
 		}
 		if cmd == "/skill" {
 			_, x.Question, _ = strings.Cut(x.Question, "\n")
+		} else if cmd == "/job" {
+			if _, handoff, ok := strings.Cut(x.Question, "\n인계 내용 · "); ok {
+				x.Question = "[백그라운드 후속] " + handoff
+			}
 		}
 		if merged != "" {
 			x.Question += "\n\n" + merged

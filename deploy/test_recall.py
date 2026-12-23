@@ -130,6 +130,33 @@ class SearchTest(unittest.TestCase):
             self.assertEqual([1], [r['id'] for r in rows])
             self.assertEqual('owner answer', json.loads(recall.delivered_turn(root, 2, 1))['answer'])
 
+    def test_turn_order_with_background_followup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with sqlite3.connect(root/'rolex.db') as db:
+                db.executescript("""CREATE TABLE inbox(seq,scope,session,job,cmd,state,body);
+                   CREATE TABLE bindings(scope,job,native);
+                   CREATE TABLE confirmed_turns(seq,native);
+                   CREATE TABLE outbox(seq,state,body);
+                   CREATE TABLE turn_order(seq PRIMARY KEY, ord);
+                   INSERT INTO bindings VALUES('scope',0,'live');
+                   INSERT INTO inbox VALUES
+                     (1,'scope','scope',0,'','done','first question'),
+                     (2,'scope','scope',0,'/job','done','[ROLEX 백그라운드 #2 종료 코드 0] h\n인계 내용 · run experiment'),
+                     (3,'scope','scope',0,'','done','intervening chat'),
+                     (4,'scope','scope',0,'','running','follow-up question');
+                   INSERT INTO turn_order VALUES(1,1),(3,3),(2,4),(4,5);
+                   INSERT INTO confirmed_turns VALUES(1,'live'),(3,'live'),(2,'live');
+                   INSERT INTO outbox VALUES(1,'sent','first answer'),(3,'sent','chat answer'),(2,'sent','experiment done');""")
+            rows = json.loads(recall.before_turn(root, 4, 4))
+            self.assertEqual([2, 3, 1], [r['id'] for r in rows])
+            self.assertEqual('[백그라운드 후속] run experiment', rows[0]['question'])
+            rows_before_2 = json.loads(recall.before_turn(root, 4, 2))
+            self.assertEqual([3, 1], [r['id'] for r in rows_before_2])
+            rows_before_3 = json.loads(recall.before_turn(root, 4, 3))
+            self.assertEqual([1], [r['id'] for r in rows_before_3])
+            self.assertEqual('[백그라운드 후속] run experiment', json.loads(recall.delivered_turn(root, 4, 2))['question'])
+
 
 if __name__=='__main__':
     unittest.main()

@@ -91,8 +91,8 @@ func (s *Store) CompleteDelivery(d Delivery, id int64, blocked bool) error {
 func takeProgress(tx *sql.Tx) (Delivery, error) {
 	var d Delivery
 	var key string
-	var minutes int64
-	e := tx.QueryRow(`SELECT i.seq,i.src,i.job,i.scope,(unixepoch()-c.started)/60 FROM job_clock c JOIN inbox i USING(seq) WHERE i.state='running' AND i.job>0 AND c.due<=unixepoch() ORDER BY c.due,c.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &key, &minutes)
+	var minutes, displayJob int64
+	e := tx.QueryRow(`SELECT i.seq,i.src,i.job,CASE WHEN EXISTS(SELECT 1 FROM background b WHERE b.seq=i.seq) THEN i.seq ELSE i.job END,i.scope,(unixepoch()-c.started)/60 FROM job_clock c JOIN inbox i USING(seq) WHERE i.state='running' AND (i.job>0 OR i.cmd='/job') AND c.due<=unixepoch() ORDER BY c.due,c.seq LIMIT 1`).Scan(&d.Seq, &d.Source, &d.Job, &displayJob, &key, &minutes)
 	if e != nil {
 		return Delivery{}, e
 	}
@@ -111,7 +111,7 @@ func takeProgress(tx *sql.Tx) (Delivery, error) {
 		return Delivery{}, e
 	}
 	d.Command = "/progress"
-	d.Body = fmt.Sprintf("작업 #%d · 진행 중 · 시작 후 %d분이 지났습니다.", d.Job, minutes)
+	d.Body = fmt.Sprintf("작업 #%d · 진행 중 · 시작 후 %d분이 지났습니다.", displayJob, minutes)
 	return d, tx.Commit()
 }
 func (s *Store) Block(t Turn) error {

@@ -9,22 +9,25 @@ import (
 )
 
 // Status requests do not replace the last meaningful conversation turn.
-const lastRequest = `SELECT seq,state,body,cmd FROM inbox
- WHERE session=? AND job=0 AND seq<? AND created>=unixepoch()-86400
- AND (cmd IN ('/new','/stop','/skill') OR (cmd='' AND state!='merged' AND trim(body) NOT IN ('?','??','???','？')))
- ORDER BY seq DESC LIMIT 1`
+const lastRequest = `SELECT i.seq,i.state,i.body,i.cmd FROM inbox i LEFT JOIN turn_order to1 USING(seq)
+ WHERE i.session=? AND i.job=0 AND coalesce(to1.ord,i.seq)<? AND i.created>=unixepoch()-86400
+ AND (i.cmd IN ('/new','/stop','/skill') OR (i.cmd='/job' AND i.state<>'background') OR (i.cmd='' AND i.state!='merged' AND trim(i.body) NOT IN ('?','??','???','？')))
+ ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 1`
 
 func interruptionStatus(tx *sql.Tx, key string, seq int64) (string, error) {
 	var prev int64
 	var state, body, cmd string
-	e := tx.QueryRow(lastRequest, key, seq).Scan(&prev, &state, &body, &cmd)
+	e := tx.QueryRow(`SELECT i.seq,i.state,i.body,i.cmd FROM inbox i LEFT JOIN turn_order to1 USING(seq)
+ WHERE i.session=? AND i.job=0 AND i.seq<? AND i.created>=unixepoch()-86400
+ AND (i.cmd IN ('/new','/stop','/skill') OR (i.cmd='/job' AND i.state<>'background') OR (i.cmd='' AND i.state!='merged' AND trim(i.body) NOT IN ('?','??','???','？')))
+ ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 1`, key, seq).Scan(&prev, &state, &body, &cmd)
 	if e == sql.ErrNoRows {
 		return "", nil
 	}
 	if e != nil {
 		return "", e
 	}
-	if cmd != "" {
+	if cmd != "" && cmd != "/job" {
 		return "", nil
 	}
 	switch state {
@@ -53,7 +56,8 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 	}
 	var seq int64
 	var state, q, cmd string
-	e := s.db.QueryRow(lastRequest, t.Scope.SessionKey(), t.Seq).Scan(&seq, &state, &q, &cmd)
+	ord := t.orderSeq()
+	e := s.db.QueryRow(lastRequest, t.Scope.SessionKey(), ord).Scan(&seq, &state, &q, &cmd)
 	if e == sql.ErrNoRows {
 		return "", nil
 	}
@@ -63,17 +67,27 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 	if state == "redirected" && cmd == "" {
 		return s.redirectedContext(t)
 	}
-	if state != "unknown" || cmd != "" {
+	if state != "unknown" || (cmd != "" && cmd != "/job") {
 		return "", nil
 	}
+	if cmd == "/job" {
+		if _, handoff, ok := strings.Cut(q, "\n인계 내용 · "); ok {
+			q = "[백그라운드 후속] " + handoff
+		}
+	}
 	var oldQ, oldA string
-	e = s.db.QueryRow(`SELECT i.body,o.body FROM inbox i JOIN outbox o USING(seq)
- WHERE i.session=? AND i.job=0 AND i.seq<? AND i.cmd='' AND i.state='done' AND o.state='sent'
- AND i.seq>coalesce((SELECT max(seq) FROM inbox WHERE session=i.session AND seq<? AND cmd IN ('/new','/stop')),0)
+	e = s.db.QueryRow(`SELECT i.cmd,i.body,o.body FROM inbox i JOIN outbox o USING(seq) LEFT JOIN turn_order to1 USING(seq)
+ WHERE i.session=? AND i.job=0 AND coalesce(to1.ord,i.seq)<coalesce((SELECT ord FROM turn_order WHERE seq=?),?) AND (i.cmd='' OR (i.cmd='/job' AND i.state='done')) AND i.state='done' AND o.state='sent'
+ AND coalesce(to1.ord,i.seq)>coalesce((SELECT max(coalesce(to2.ord,r.seq)) FROM inbox r LEFT JOIN turn_order to2 ON to2.seq=r.seq WHERE r.session=i.session AND coalesce(to2.ord,r.seq)<coalesce((SELECT ord FROM turn_order WHERE seq=?),?) AND r.cmd IN ('/new','/stop')),0)
  AND i.created>=unixepoch()-86400 AND trim(i.body) NOT IN ('?','??','???','？')
- ORDER BY i.seq DESC LIMIT 1`, t.Scope.SessionKey(), seq, seq).Scan(&oldQ, &oldA)
+ ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 1`, t.Scope.SessionKey(), seq, seq, seq, seq).Scan(&cmd, &oldQ, &oldA)
 	if e != nil && e != sql.ErrNoRows {
 		return "", e
+	}
+	if cmd == "/job" {
+		if _, handoff, ok := strings.Cut(oldQ, "\n인계 내용 · "); ok {
+			oldQ = "[백그라운드 후속] " + handoff
+		}
 	}
 	var b strings.Builder
 	b.WriteString("[이 토픽의 중단 기록 · 참고만 하세요. 이전 지시와 승인을 재실행하지 말고 현재 요청을 기준으로 실제 상태를 확인하세요.]\n")
@@ -95,8 +109,8 @@ func (s *Store) InterruptedContext(t Turn) (string, error) {
 // assistant output or a previous execution approval. A model selection does
 // not end the chat. Explicit stops, new chats and skill commands still do.
 func (s *Store) redirectedContext(t Turn) (string, error) {
-	rows, err := s.db.Query(`SELECT state,body FROM inbox WHERE session=? AND job=0 AND cmd IN ('','/new','/stop','/skill') AND seq<?
-		AND created>=unixepoch()-86400 ORDER BY seq DESC LIMIT 12`, t.Scope.SessionKey(), t.Seq)
+	rows, err := s.db.Query(`SELECT i.state,i.body FROM inbox i LEFT JOIN turn_order to1 USING(seq) WHERE i.session=? AND i.job=0 AND (i.cmd IN ('','/new','/stop','/skill') OR (i.cmd='/job' AND i.state<>'background')) AND coalesce(to1.ord,i.seq)<?
+		AND i.created>=unixepoch()-86400 ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 12`, t.Scope.SessionKey(), t.orderSeq())
 	if err != nil {
 		return "", err
 	}

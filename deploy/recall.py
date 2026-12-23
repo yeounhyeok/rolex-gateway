@@ -113,27 +113,51 @@ def has_session_column(db):
     return any(row[1] == 'session' for row in db.execute("PRAGMA table_info(inbox)"))
 
 
-def delivered_turns(root, seq, lower, upper):
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def delivered_turns(root, seq, lower, upper, exact=False):
     """Only ordinary delivered text from the live caller's exact generation."""
     with closing(readonly(root/'rolex.db')) as db:
         col = 'session' if has_session_column(db) else 'scope'
+        if has_table(db, 'turn_order'):
+            ord_join = "LEFT JOIN turn_order tol ON tol.seq=live.seq LEFT JOIN turn_order toi ON toi.seq=i.seq"
+            live_ord = "coalesce(tol.ord,live.seq)"
+            i_ord = "coalesce(toi.ord,i.seq)"
+            upper_sql = "i.seq=?" if exact else f"{i_ord}<coalesce((SELECT ord FROM turn_order WHERE seq=?),?)"
+            upper_args = (upper,) if exact else (upper + 1, upper + 1)
+            reset_sql = f"""AND NOT EXISTS(SELECT 1 FROM inbox n LEFT JOIN turn_order ton ON ton.seq=n.seq WHERE n.{col}=i.{col} AND n.job=0
+                AND coalesce(ton.ord,n.seq)>{i_ord} AND coalesce(ton.ord,n.seq)<{live_ord} AND n.cmd IN ('/new','/stop'))"""
+        else:
+            ord_join = ""
+            live_ord = "live.seq"
+            i_ord = "i.seq"
+            upper_sql = "i.seq=?" if exact else "i.seq<=?"
+            upper_args = (upper,)
+            reset_sql = f"""AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.{col}=i.{col} AND n.job=0
+                AND n.seq>i.seq AND n.seq<live.seq AND n.cmd IN ('/new','/stop'))"""
         rows = db.execute(f"""SELECT i.seq,i.cmd,i.body,o.body FROM inbox live
             JOIN bindings b ON b.scope=live.{col} AND b.job=live.job
             JOIN confirmed_turns c ON c.native=b.native
             JOIN inbox i ON i.seq=c.seq AND i.{col}=live.{col} AND i.job=0
             JOIN outbox o ON i.seq=o.seq
-            WHERE live.seq=? AND live.job=0 AND live.state='running' AND live.cmd IN ('','/skill')
-            AND i.seq BETWEEN ? AND ? AND i.seq<live.seq AND i.cmd IN ('','/skill')
+            {ord_join}
+            WHERE live.seq=? AND live.job=0 AND live.state='running' AND live.cmd IN ('','/skill','/job')
+            AND i.seq>=? AND {upper_sql} AND {i_ord}<{live_ord} AND i.cmd IN ('','/skill','/job')
             AND i.state='done' AND o.state='sent'
-            AND NOT EXISTS(SELECT 1 FROM inbox n WHERE n.{col}=i.{col} AND n.job=0
-                AND n.seq>i.seq AND n.seq<live.seq AND n.cmd IN ('/new','/stop'))
-            ORDER BY i.seq DESC LIMIT 10""", (seq, lower, upper)).fetchall()
+            {reset_sql}
+            ORDER BY {i_ord} DESC LIMIT 10""", (seq, lower, *upper_args)).fetchall()
         # The helper can be installed just before the gateway upgrades the DB.
-        merges = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_merges'").fetchone()
+        merges = has_table(db, 'chat_merges')
         result = []
         for n,cmd,q,a in rows:
             if cmd == '/skill':
                 q = q.partition('\n')[2]
+            elif cmd == '/job':
+                _, _, handoff = q.partition('\n인계 내용 · ')
+                if handoff:
+                    q = '[백그라운드 후속] ' + handoff
             if merges:
                 for body, in db.execute("""SELECT m.body FROM chat_merges x JOIN inbox m ON m.seq=x.seq
                     JOIN inbox i ON i.seq=x.parent WHERE x.parent=? AND m.scope=i.scope
@@ -145,7 +169,7 @@ def delivered_turns(root, seq, lower, upper):
 
 
 def delivered_turn(root, seq, prior):
-    rows = delivered_turns(root,seq,prior,prior)
+    rows = delivered_turns(root, seq, prior, prior, exact=True)
     if not rows:
         raise ValueError('turn unavailable')
     _,q,a = rows[0]

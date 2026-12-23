@@ -179,16 +179,20 @@ func liveProgress(v gateway.LiveView, now time.Time) string {
 			body = strings.TrimSuffix(body, " ▍")
 		}
 	}
-	if v.Job > 0 {
+	displayJob := v.Job
+	if v.Followup {
+		displayJob = v.Seq
+	}
+	if displayJob > 0 {
 		phase := "실행 중"
 		if v.Followup {
 			phase = "백그라운드 후속 처리"
 		}
-		body = fmt.Sprintf("작업 #%d · %s\n\n%s", v.Job, phase, body)
+		body = fmt.Sprintf("작업 #%d · %s\n\n%s", displayJob, phase, body)
 	}
-	if elapsed := now.Sub(v.Started); elapsed >= liveHeartbeat || v.Job > 0 {
+	if elapsed := now.Sub(v.Started); elapsed >= liveHeartbeat || displayJob > 0 {
 		label := "작업 중 · "
-		if v.Job > 0 {
+		if displayJob > 0 {
 			label = ""
 		}
 		if v.Note != "" {
@@ -296,7 +300,7 @@ func finishLive(ctx context.Context, g *gateway.Engine, wire liveWire, d *store.
 		v.Tools = publicTools(v.Tools)
 	}
 	prefix := header(v.Tools)
-	if v.Job > 0 {
+	if v.Job > 0 || v.Followup {
 		end := v.Done
 		if end.IsZero() {
 			end = time.Now()
@@ -314,7 +318,7 @@ func finishLive(ctx context.Context, g *gateway.Engine, wire liveWire, d *store.
 			fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)
 		}
 	}
-	if v.Job > 0 {
+	if v.Job > 0 || v.Followup {
 		d.Body = prefix + d.Body
 	}
 	return 0

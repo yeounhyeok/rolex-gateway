@@ -58,10 +58,10 @@ func preferFocused(history []measurement) bool {
 
 func (s *Store) ChoosePlan(t Turn, kind string) Plan {
 	rows, err := s.db.Query(`SELECT p.focused,p.corrected OR i.state!='done',p.fresh+p.generated,p.elapsed_ms
- FROM plan_samples p JOIN inbox i USING(seq) JOIN outbox o USING(seq)
+ FROM plan_samples p JOIN inbox i USING(seq) JOIN outbox o USING(seq) LEFT JOIN turn_order to1 ON to1.seq=i.seq
  WHERE p.backend=? AND p.model=? AND p.resumed=? AND p.kind=? AND i.scope=?
- AND i.seq<? AND i.created>=unixepoch()-30*86400 AND o.state='sent'
- ORDER BY p.seq DESC LIMIT 48`, t.Backend, t.Model, t.Resume, kind, t.Scope.Key(), t.Seq)
+ AND coalesce(to1.ord,i.seq)<? AND i.created>=unixepoch()-30*86400 AND o.state='sent'
+ ORDER BY coalesce(to1.ord,p.seq) DESC LIMIT 48`, t.Backend, t.Model, t.Resume, kind, t.Scope.Key(), t.orderSeq())
 	if err != nil {
 		return Plan{}
 	}
@@ -85,8 +85,8 @@ func (s *Store) ChoosePlan(t Turn, kind string) Plan {
 func (s *Store) CorrectPrevious(t Turn) error {
 	var seq int64
 	err := s.db.QueryRow(`SELECT seq FROM outbox WHERE state='sent' AND seq=(
- SELECT seq FROM inbox WHERE scope=? AND seq<? AND job=0 AND state!='merged'
- AND cmd IN ('','/new','/stop','/skill') AND created>=unixepoch()-900 ORDER BY seq DESC LIMIT 1)`, t.Scope.Key(), t.Seq).Scan(&seq)
+ SELECT i.seq FROM inbox i LEFT JOIN turn_order to1 USING(seq) WHERE i.scope=? AND coalesce(to1.ord,i.seq)<? AND i.job=0 AND i.state!='merged'
+ AND (i.cmd IN ('','/new','/stop','/skill') OR (i.cmd='/job' AND i.state<>'background')) AND i.created>=unixepoch()-900 ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 1)`, t.Scope.Key(), t.orderSeq()).Scan(&seq)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -146,8 +146,8 @@ func (s *Store) turnUsage(t Turn, stats []byte) (NativeUsage, bool) {
 	}
 	if t.Resume {
 		var prev []byte
-		if s.db.QueryRow(`SELECT u.stats FROM confirmed_turns c LEFT JOIN usage u USING(seq)
-   WHERE c.native=? AND c.backend='codex' AND c.seq<? ORDER BY c.seq DESC LIMIT 1`, t.Native, t.Seq).Scan(&prev) != nil {
+		if s.db.QueryRow(`SELECT u.stats FROM confirmed_turns c LEFT JOIN usage u USING(seq) LEFT JOIN turn_order to1 ON to1.seq=c.seq
+   WHERE c.native=? AND c.backend='codex' AND coalesce(to1.ord,c.seq)<? ORDER BY coalesce(to1.ord,c.seq) DESC LIMIT 1`, t.Native, t.orderSeq()).Scan(&prev) != nil {
 			return NativeUsage{}, false
 		}
 		var old struct{ Turn, RpcTotal json.RawMessage }

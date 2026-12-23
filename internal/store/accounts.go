@@ -148,12 +148,12 @@ func switchLogin(current, spare backend.Load, streak int) bool {
 // topics and the contents of either transcript out of status messages.
 func (s *Store) SubscriptionCounts(scope telegram.Scope, slots [2]string) (counts [2]int, last string, err error) {
 	err = s.db.QueryRow(`WITH recent AS (
- SELECT c.seq, t.slot FROM bindings b JOIN confirmed_turns c USING(native)
- JOIN turn_account t USING(seq) JOIN outbox o USING(seq)
+ SELECT coalesce(to1.ord,c.seq) AS ord, t.slot FROM bindings b JOIN confirmed_turns c USING(native)
+ JOIN turn_account t USING(seq) JOIN outbox o USING(seq) LEFT JOIN turn_order to1 ON to1.seq=c.seq
  WHERE b.scope=? AND b.job=0 AND o.state='sent' AND c.backend IN ('claude','claude-alt')
- ORDER BY c.seq DESC LIMIT 12)
+ ORDER BY ord DESC LIMIT 12)
  SELECT count(*) FILTER(WHERE slot=?),count(*) FILTER(WHERE slot=?),
- coalesce((SELECT slot FROM recent ORDER BY seq DESC LIMIT 1),'') FROM recent`, scope.SessionKey(), slots[0], slots[1]).Scan(&counts[0], &counts[1], &last)
+ coalesce((SELECT slot FROM recent ORDER BY ord DESC LIMIT 1),'') FROM recent`, scope.SessionKey(), slots[0], slots[1]).Scan(&counts[0], &counts[1], &last)
 	return
 }
 
@@ -167,10 +167,10 @@ func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) erro
 	var last string
 	var streak int
 	err := tx.QueryRow(`WITH recent AS (
- SELECT c.seq,c.backend,o.state FROM confirmed_turns c JOIN outbox o USING(seq)
- WHERE native=? AND c.backend IN ('claude','claude-alt') ORDER BY c.seq DESC LIMIT 3)
- SELECT coalesce((SELECT backend FROM recent ORDER BY seq DESC LIMIT 1),''),
- count(*) FILTER(WHERE state='sent' AND backend=(SELECT backend FROM recent ORDER BY seq DESC LIMIT 1))
+ SELECT coalesce(to1.ord,c.seq) AS ord,c.backend,o.state FROM confirmed_turns c JOIN outbox o USING(seq) LEFT JOIN turn_order to1 ON to1.seq=c.seq
+ WHERE native=? AND c.backend IN ('claude','claude-alt') ORDER BY ord DESC LIMIT 3)
+ SELECT coalesce((SELECT backend FROM recent ORDER BY ord DESC LIMIT 1),''),
+ count(*) FILTER(WHERE state='sent' AND backend=(SELECT backend FROM recent ORDER BY ord DESC LIMIT 1))
  FROM recent`, t.Native).Scan(&last, &streak)
 	if err != nil {
 		return err

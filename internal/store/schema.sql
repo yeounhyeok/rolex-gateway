@@ -26,10 +26,12 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE TABLE IF NOT EXISTS job_clock(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), started INTEGER NOT NULL DEFAULT(unixepoch()), due INTEGER NOT NULL DEFAULT(unixepoch()+60));
 CREATE TABLE IF NOT EXISTS progress(id INTEGER PRIMARY KEY,seq INTEGER NOT NULL REFERENCES inbox(seq),state TEXT NOT NULL,sent_id INTEGER);
 CREATE INDEX IF NOT EXISTS active_clock ON job_clock(due);
-CREATE TRIGGER IF NOT EXISTS clock_start AFTER UPDATE OF state ON inbox WHEN NEW.job>0 AND NEW.state='running' AND OLD.state='queued' BEGIN
+CREATE TRIGGER IF NOT EXISTS clock_start AFTER UPDATE OF state ON inbox WHEN (NEW.job>0 OR NEW.cmd='/job') AND NEW.state='running' AND OLD.state='queued' BEGIN
  INSERT INTO job_clock(seq) VALUES(NEW.seq); END;
 CREATE TRIGGER IF NOT EXISTS clock_stop AFTER UPDATE OF state ON inbox WHEN OLD.state='running' AND NEW.state<>'running' BEGIN
  DELETE FROM job_clock WHERE seq=NEW.seq; END;
+CREATE TABLE IF NOT EXISTS turn_order(seq INTEGER PRIMARY KEY REFERENCES inbox(seq), ord INTEGER NOT NULL UNIQUE);
+CREATE INDEX IF NOT EXISTS turn_order_ord ON turn_order(ord);
 CREATE TABLE IF NOT EXISTS receipts(scope TEXT NOT NULL,job INTEGER NOT NULL,summary TEXT NOT NULL,PRIMARY KEY(scope,job));
 CREATE TABLE IF NOT EXISTS usage(seq INTEGER PRIMARY KEY REFERENCES inbox(seq),stats TEXT NOT NULL);
 -- Numeric observations only. Retain them across /new, like usage itself.

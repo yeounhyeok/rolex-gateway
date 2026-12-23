@@ -20,7 +20,7 @@ func jobStatus(tx *sql.Tx, key, arg string) (string, error) {
 			return "", telegram.Denied
 		}
 	}
-	rows, e := tx.Query(`WITH turns AS (SELECT job,seq,state,created,row_number() OVER(PARTITION BY job ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,seq DESC) AS n FROM inbox WHERE session=? AND job>0 AND cmd IN ('/job','','/continue') AND (?=0 OR job=?)) SELECT job,state,max(0,unixepoch()-created),coalesce(p.step,0),coalesce(p.attempts,0),coalesce(p.notify,0) FROM turns LEFT JOIN background_policy p USING(seq) WHERE n=1 ORDER BY (state IN ('running','queued','background')) DESC,seq DESC LIMIT 6`, key, id, id)
+	rows, e := tx.Query(`WITH rows_with_id AS (SELECT CASE WHEN b.seq IS NOT NULL THEN i.seq ELSE i.job END AS id,i.seq,i.state,i.created FROM inbox i LEFT JOIN background b USING(seq) WHERE i.session=? AND (i.job>0 OR b.seq IS NOT NULL) AND i.cmd IN ('/job','','/continue')), turns AS (SELECT id,seq,state,created,row_number() OVER(PARTITION BY id ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,seq DESC) AS n FROM rows_with_id WHERE (?=0 OR id=?)) SELECT id,state,max(0,unixepoch()-created),coalesce(p.step,0),coalesce(p.attempts,0),coalesce(p.notify,0) FROM turns LEFT JOIN background_policy p USING(seq) WHERE n=1 ORDER BY (state IN ('running','queued','background')) DESC,seq DESC LIMIT 6`, key, id, id)
 	if e != nil {
 		return "", e
 	}

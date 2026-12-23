@@ -187,8 +187,8 @@ func (g *Engine) accept(p telegram.Policy, u telegram.Update) (store.Action, err
 		}
 		return 0, time.Time{}, time.Time{}
 	})
-	if e == nil && a.Stop {
-		if old, ok := g.active[lane{in.Scope.SessionScope(), a.Job}]; ok && old.seq < a.Seq {
+	if e == nil && a.Stop && a.StopActive {
+		if old, ok := g.active[lane{in.Scope.SessionScope(), a.StopLane}]; ok && old.seq < a.Seq && (a.StopSeq == 0 || old.seq == a.StopSeq) {
 			if in.Interrupt && g.live[old.seq] != nil {
 				g.live[old.seq].close("↪ 새 메시지를 반영해 이어갑니다.")
 			}
@@ -227,7 +227,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 	claimed := time.Now()
 	k := lane{t.Scope.SessionScope(), t.Job}
 	limit := 6 * time.Hour
-	if t.Job > 0 {
+	if t.Job > 0 || t.Followup {
 		limit = 72 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(parent, limit)
@@ -262,7 +262,7 @@ func (g *Engine) WorkLane(parent context.Context, laneType store.Lane) error {
 		return g.db.ForumUnavailable(t)
 	}
 	var delta func(string)
-	if t.Job > 0 || t.Command == "" {
+	if t.Job > 0 || t.Command == "" || t.Followup {
 		if lv := g.startLive(t, claimed); lv != nil {
 			delta = lv.add
 			ctx = backend.WithTextComplete(ctx, lv.completeText)

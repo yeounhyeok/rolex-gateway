@@ -20,20 +20,22 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 		return "", nil
 	}
 	key := t.Scope.SessionKey()
+	ord := t.orderSeq()
 	var reset int64
-	if err := s.db.QueryRow(`SELECT coalesce(max(seq),0) FROM inbox WHERE session=? AND job=0 AND cmd IN ('/new','/stop') AND seq<?`, key, t.Seq).Scan(&reset); err != nil {
+	if err := s.db.QueryRow(`SELECT coalesce(max(coalesce(to1.ord,i.seq)),0) FROM inbox i LEFT JOIN turn_order to1 USING(seq) WHERE i.session=? AND i.job=0 AND i.cmd IN ('/new','/stop') AND coalesce(to1.ord,i.seq)<?`, key, ord).Scan(&reset); err != nil {
 		return "", err
 	}
 	var notes []workNote
 	if t.Followup {
 		// A delayed notification can have a smaller seq than the chat turns
 		// which ran while its command was executing. Read by anchor instead.
-		var anchor, parent int64
+		var anchor, anchorOrd, parent int64
 		var original string
-		err := s.db.QueryRow(`SELECT b.anchor,b.parent,a.body FROM background b
+		err := s.db.QueryRow(`SELECT b.anchor,coalesce(toa.ord,a.seq),b.parent,a.body FROM background b
  JOIN inbox i ON i.seq=b.seq JOIN inbox a ON a.seq=b.anchor AND a.session=i.session
- WHERE b.seq=? AND i.session=? AND a.job=0 AND a.seq>? AND a.cmd IN ('','/skill')
- AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.session=i.session AND r.job=0 AND r.seq>a.seq AND r.cmd IN ('/new','/stop'))`, t.Seq, key, reset).Scan(&anchor, &parent, &original)
+ LEFT JOIN turn_order toa ON toa.seq=a.seq
+ WHERE b.seq=? AND i.session=? AND a.job=0 AND coalesce(toa.ord,a.seq)>? AND a.cmd IN ('','/skill')
+ AND NOT EXISTS(SELECT 1 FROM inbox r LEFT JOIN turn_order tor ON tor.seq=r.seq WHERE r.session=i.session AND r.job=0 AND coalesce(tor.ord,r.seq)>coalesce(toa.ord,a.seq) AND coalesce(tor.ord,r.seq)<? AND r.cmd IN ('/new','/stop'))`, t.Seq, key, reset, ord).Scan(&anchor, &anchorOrd, &parent, &original)
 		if err == sql.ErrNoRows {
 			return "", nil
 		}
@@ -41,22 +43,27 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 			return "", err
 		}
 		notes = append(notes, workNote{anchor, 0, "원래 요청", handoffField(original, 420)})
-		rows, err := s.db.Query(`SELECT i.seq,i.body,o.body FROM inbox i JOIN outbox o USING(seq)
+		rows, err := s.db.Query(`SELECT i.seq,i.cmd,i.body,o.body FROM inbox i JOIN outbox o USING(seq) LEFT JOIN turn_order to1 ON to1.seq=i.seq
  WHERE i.session=? AND i.state='done' AND o.state='sent' AND (i.seq=? OR
- (i.job=0 AND i.cmd='' AND i.seq>?)) ORDER BY i.seq=? DESC,i.seq DESC LIMIT 3`, key, parent, anchor, parent)
+ (i.job=0 AND (i.cmd='' OR i.cmd='/job') AND coalesce(to1.ord,i.seq)>? AND coalesce(to1.ord,i.seq)<?)) ORDER BY i.seq=? DESC,coalesce(to1.ord,i.seq) DESC LIMIT 3`, key, parent, anchorOrd, ord, parent)
 		if err != nil {
 			return "", err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id int64
-			var q, a string
-			if err = rows.Scan(&id, &q, &a); err != nil {
+			var cmd, q, a string
+			if err = rows.Scan(&id, &cmd, &q, &a); err != nil {
 				return "", err
 			}
 			if id == parent {
 				q = ""
 			} else {
+				if cmd == "/job" {
+					if _, handoff, ok := strings.Cut(q, "\n인계 내용 · "); ok {
+						q = "[백그라운드 후속] " + handoff
+					}
+				}
 				q = handoffField(q, 220) + " → "
 			}
 			notes = append(notes, workNote{id, 0, "이미 전달한 답변", q + handoffField(a, 360)})
@@ -72,14 +79,16 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
  CASE WHEN i.state='done' THEN o.body ELSE i.body END
  FROM background b JOIN inbox i ON i.seq=b.seq
  JOIN inbox a ON a.seq=b.anchor AND a.session=i.session AND a.job=0
+ LEFT JOIN turn_order toa ON toa.seq=a.seq
  LEFT JOIN outbox o ON o.seq=i.seq LEFT JOIN background_meta m ON m.seq=i.seq
- WHERE i.session=? AND a.seq>? AND i.seq<>? AND
+ WHERE i.session=? AND coalesce(toa.ord,a.seq)>? AND i.seq<>? AND
  (i.state IN ('background','queued','running') OR (?=0 AND i.state='done' AND o.state='sent'
  AND b.closed>=unixepoch()-86400 AND i.seq IN (
  SELECT r.seq FROM inbox r JOIN background recent ON recent.seq=r.seq
  JOIN inbox root ON root.seq=recent.anchor AND root.session=r.session AND root.job=0
+ LEFT JOIN turn_order tor ON tor.seq=root.seq
  JOIN outbox delivered ON delivered.seq=r.seq AND delivered.state='sent'
- WHERE r.session=? AND r.state='done' AND root.seq>?
+ WHERE r.session=? AND r.state='done' AND coalesce(tor.ord,root.seq)>?
  ORDER BY recent.closed DESC,r.seq DESC LIMIT 2)
  AND NOT EXISTS (SELECT 1 FROM background_seen x
  WHERE x.native=? AND x.backend=? AND x.session=? AND x.seq=i.seq)))

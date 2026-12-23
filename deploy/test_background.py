@@ -44,6 +44,16 @@ class LocalSteps(unittest.TestCase):
         '''.replace('val', str(self.root / 'val')))
         self.assertEqual((status,data),(0,'4\n16\n256\n'))
         self.assertEqual(self.db.execute('SELECT step FROM background_policy').fetchone(),(3,))
+        self.assertEqual(self.db.execute('SELECT job FROM inbox WHERE seq=2').fetchone(), (0,))
+
+    def test_inherits_numbered_job_lane(self):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state) VALUES(2,'test',2,'scope',2,'/job','numbered',2,'running')"
+            )
+            self.db.execute("INSERT INTO turn_account VALUES(2,'test')")
+        seq, token = bg.reserve(self.root, 2, 'followup on job', ['/bin/true'], None)
+        self.assertEqual(self.db.execute('SELECT job FROM inbox WHERE seq=?', (seq,)).fetchone(), (2,))
 
     def test_steps_never_retries_failure(self):
         self.assertEqual(self.start('--steps 5', 'echo "$ROLEX_STEP"; [ "$ROLEX_STEP" != 2 ] || exit 75'),

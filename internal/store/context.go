@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Bad context requests have not reached the CLI. Preserve the old binding.
@@ -128,15 +129,26 @@ func (s *Store) PreviousQuestion(t Turn) string {
 	if t.Job != 0 || t.Command != "" {
 		return ""
 	}
-	var q string
-	e := s.db.QueryRow(`SELECT CASE WHEN cmd='' AND state IN ('done','redirected') AND length(body)<=1000 THEN body ELSE '' END
- FROM inbox WHERE session=? AND seq<? AND job=0 AND cmd IN ('','/new','/stop') AND state!='merged' AND created>=unixepoch()-3600 ORDER BY seq DESC LIMIT 1`, t.Scope.SessionKey(), t.Seq).Scan(&q)
+	var cmd, body string
+	e := s.db.QueryRow(`SELECT i.cmd,CASE WHEN i.cmd IN ('','/job') AND i.state IN ('done','redirected') THEN i.body ELSE '' END
+ FROM inbox i LEFT JOIN turn_order to1 USING(seq)
+ WHERE i.session=? AND coalesce(to1.ord,i.seq)<? AND i.job=0 AND (i.cmd IN ('','/new','/stop') OR (i.cmd='/job' AND i.state<>'background')) AND i.state!='merged' AND i.created>=unixepoch()-3600 ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 1`, t.Scope.SessionKey(), t.orderSeq()).Scan(&cmd, &body)
 	if e != nil {
 		return ""
 	}
-	return q
+	if cmd == "/job" {
+		if _, handoff, ok := strings.Cut(body, "\n인계 내용 · "); ok {
+			body = handoff
+		} else {
+			return ""
+		}
+	}
+	if len(body) > 1000 {
+		return ""
+	}
+	return body
 }
 func (s *Store) CanRecall(t Turn) bool {
 	var reset bool
-	return t.Job == 0 && s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE session=? AND seq<? AND cmd='/new' AND state='done')", t.Scope.SessionKey(), t.Seq).Scan(&reset) == nil && !reset
+	return t.Job == 0 && s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox i LEFT JOIN turn_order to1 USING(seq) WHERE i.session=? AND coalesce(to1.ord,i.seq)<? AND i.cmd='/new' AND i.state='done')", t.Scope.SessionKey(), t.orderSeq()).Scan(&reset) == nil && !reset
 }

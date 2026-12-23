@@ -32,10 +32,11 @@ type Store struct {
 	lock *os.File
 }
 type Action struct {
-	CollectFor               time.Duration
-	Seq, Job                 int64
-	Duplicate, Stop, Ignored bool
-	Queued                   bool // plain chat text waiting for its turn
+	CollectFor                  time.Duration
+	Seq, Job, StopLane, StopSeq int64
+	Duplicate, Stop, Ignored    bool
+	StopActive                  bool
+	Queued                      bool // plain chat text waiting for its turn
 }
 type Turn struct {
 	Segment
@@ -58,7 +59,7 @@ type Turn struct {
 	Backend, Model, Thread string // Thread is the Codex thread or Antigravity conversation
 	PromptHash             string // guide digest the Antigravity conversation already holds
 	LocalOnly              bool
-	Seq, Job, Source       int64
+	Seq, Job, Source, Ord  int64
 	Scope                  telegram.Scope
 	Text, Native, Command  string
 	Slot, IdentityHash     string
@@ -67,6 +68,27 @@ type Turn struct {
 	FileID, FileType       string
 	Merged                 []int64 // queued chat messages folded into this turn
 	backgroundRead         []int64
+}
+
+func (t Turn) orderSeq() int64 {
+	if t.Ord > 0 {
+		return t.Ord
+	}
+	return t.Seq
+}
+
+func assignOrder(tx *sql.Tx, seq int64) (int64, error) {
+	var ord int64
+	if err := tx.QueryRow(`SELECT max(coalesce((SELECT max(ord) FROM turn_order),0),coalesce((SELECT max(seq) FROM inbox WHERE state NOT IN ('queued','background') AND seq<>?),0))+1`, seq).Scan(&ord); err != nil {
+		return 0, err
+	}
+	if ord < seq {
+		ord = seq
+	}
+	if _, err := tx.Exec(`INSERT INTO turn_order(seq,ord) VALUES(?,?) ON CONFLICT(seq) DO UPDATE SET ord=excluded.ord`, seq, ord); err != nil {
+		return 0, err
+	}
+	return ord, nil
 }
 
 func Open(dir string) (*Store, error) {
@@ -109,7 +131,7 @@ func Open(dir string) (*Store, error) {
  UPDATE outbox SET state='blocked' WHERE state='pending' AND seq IN (SELECT seq FROM inbox WHERE cmd='/tool' AND state='expired');
  UPDATE outbox SET state='restart_ready' WHERE state='restart_wait';
  UPDATE scheduled_runs SET state='unknown' WHERE state='running';
- INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,printf('#%d · 실행기가 중단되어 결과를 확인할 수 없습니다. 중복 실행을 막기 위해 멈췄습니다.',job) FROM inbox WHERE job>0 AND state='running';
+ INSERT OR IGNORE INTO outbox(seq,body) SELECT seq,printf('#%d · 실행기가 중단되어 결과를 확인할 수 없습니다. 중복 실행을 막기 위해 멈췄습니다.',coalesce(nullif(job,0),seq)) FROM inbox WHERE (job>0 OR cmd='/job') AND state='running';
  DELETE FROM bindings WHERE (scope,job) IN (SELECT session,job FROM inbox WHERE state='running' AND cmd<>'/approve');
  UPDATE inbox SET state='unknown' WHERE state='running'; UPDATE outbox SET state='unknown' WHERE state='sending';UPDATE progress SET state='unknown' WHERE state='sending';COMMIT;`)
 	}
@@ -278,6 +300,7 @@ func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action
 				return a, e
 			}
 			if a.Stop {
+				a.StopActive = true
 				reply = "현재 답변을 중단하고 대기 중인 질문으로 넘어갑니다."
 			}
 		}
@@ -353,26 +376,80 @@ func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action
 			if _, e = tx.Exec(`UPDATE outbox SET state='blocked' WHERE state='pending' AND seq IN (SELECT seq FROM inbox WHERE scope=? AND cmd='/tool' AND state='closed')`, key); e != nil {
 				return a, e
 			}
-		}
-		if in.Text != "" {
+			r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE session=? AND job=0 AND seq<? AND state IN ('queued','running')`, skey, a.Seq)
+			if e != nil {
+				return a, e
+			}
+			n, _ := r.RowsAffected()
+			a.Stop = n > 0
+			state = "done"
+			reply = "중단할 요청이 없습니다."
+			if a.Stop {
+				a.StopActive = true
+				if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=0`, skey); e != nil {
+					return a, e
+				}
+				if _, e = assignOrder(tx, a.Seq); e != nil {
+					return a, e
+				}
+				reply = "중단을 요청했습니다. 이미 실행된 변경을 되돌리지는 않습니다."
+			}
+		} else {
 			a.Job, e = strconv.ParseInt(in.Text, 10, 64)
 			if e != nil || a.Job < 1 {
 				return a, telegram.Denied
 			}
-		}
-		r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE session=? AND job=? AND seq<? AND state IN ('queued','running','background')`, skey, a.Job, a.Seq)
-		if e != nil {
-			return a, e
-		}
-		n, _ := r.RowsAffected()
-		a.Stop = n > 0
-		state = "done"
-		reply = "중단할 요청이 없습니다."
-		if a.Stop {
-			if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=?`, skey, a.Job); e != nil {
+			var hasJob bool
+			var runningSeq, runningJob int64
+			rows, qe := tx.Query(`SELECT seq,job,state FROM inbox WHERE session=? AND seq<? AND state IN ('queued','running','background') AND (job=? OR (seq=? AND EXISTS(SELECT 1 FROM background b WHERE b.seq=inbox.seq)))`, skey, a.Seq, a.Job, a.Job)
+			if qe != nil {
+				return a, qe
+			}
+			for rows.Next() {
+				var rSeq, rJob int64
+				var rState string
+				if e = rows.Scan(&rSeq, &rJob, &rState); e != nil {
+					rows.Close()
+					return a, e
+				}
+				if rJob == a.Job {
+					hasJob = true
+				}
+				if rState == "running" {
+					runningSeq, runningJob = rSeq, rJob
+				}
+			}
+			if e = rows.Close(); e != nil {
 				return a, e
 			}
-			reply = "중단을 요청했습니다. 이미 실행된 변경을 되돌리지는 않습니다."
+			if e = rows.Err(); e != nil {
+				return a, e
+			}
+			r, e = tx.Exec(`UPDATE inbox SET state='cancelled' WHERE session=? AND seq<? AND state IN ('queued','running','background') AND (job=? OR (seq=? AND EXISTS(SELECT 1 FROM background b WHERE b.seq=inbox.seq)))`, skey, a.Seq, a.Job, a.Job)
+			if e != nil {
+				return a, e
+			}
+			n, _ := r.RowsAffected()
+			a.Stop = n > 0
+			state = "done"
+			reply = "중단할 요청이 없습니다."
+			if a.Stop {
+				if hasJob {
+					a.StopActive, a.StopLane = true, a.Job
+					if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=?`, skey, a.Job); e != nil {
+						return a, e
+					}
+				} else if runningSeq > 0 {
+					a.StopActive, a.StopLane, a.StopSeq = true, runningJob, runningSeq
+					if _, e = tx.Exec(`DELETE FROM bindings WHERE scope=? AND job=?`, skey, runningJob); e != nil {
+						return a, e
+					}
+				}
+				if _, e = assignOrder(tx, a.Seq); e != nil {
+					return a, e
+				}
+				reply = "중단을 요청했습니다. 이미 실행된 변경을 되돌리지는 않습니다."
+			}
 		}
 	default:
 		return a, telegram.Denied
@@ -393,6 +470,9 @@ func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action
 		a.Stop, e = interruptChat(tx, skey, a.Seq)
 		if e != nil {
 			return a, e
+		}
+		if a.Stop {
+			a.StopActive = true
 		}
 	}
 	if a.Job == 0 && (in.Force || in.Command == "/now") {
@@ -503,6 +583,9 @@ func (s *Store) ClaimLaneResolved(policy telegram.Policy, lane Lane, resolve fun
 		if _, e = tx.Exec(`UPDATE inbox SET state='running' WHERE seq=?`, t.Seq); e != nil {
 			return t, e
 		}
+		if t.Ord, e = assignOrder(tx, t.Seq); e != nil {
+			return t, e
+		}
 		return t, tx.Commit()
 	}
 	if cmd == "/new" {
@@ -510,6 +593,9 @@ func (s *Store) ClaimLaneResolved(policy telegram.Policy, lane Lane, resolve fun
 			return t, e
 		}
 		if _, e = tx.Exec(`UPDATE inbox SET state='done' WHERE seq=?`, t.Seq); e != nil {
+			return t, e
+		}
+		if _, e = assignOrder(tx, t.Seq); e != nil {
 			return t, e
 		}
 		msg := "일반 대화를 새로 시작합니다. 기존 작업은 유지됩니다."
@@ -529,14 +615,17 @@ func (s *Store) ClaimLaneResolved(policy telegram.Policy, lane Lane, resolve fun
 		return t, e
 	}
 	anchor := t.Seq
-	if t.Job > 0 {
+	if t.Job > 0 || cmd == "/job" {
 		// A background follow-up inherits the initiating turn's route, even
 		// when the user changes providers while the command is running.
 		if e = tx.QueryRow(`SELECT coalesce((SELECT anchor FROM background WHERE seq=?),?),
             EXISTS(SELECT 1 FROM background WHERE seq=? AND closed IS NOT NULL),
             EXISTS(SELECT 1 FROM background b LEFT JOIN background_policy p USING(seq) WHERE b.seq=? AND b.result<>0 AND b.closed IS NOT NULL AND NOT (coalesce(p.mode,'')='until' AND b.result=75))`,
-			t.Job, t.Job, t.Seq, t.Seq).Scan(&anchor, &t.Followup, &t.Recovery); e != nil {
+			t.Seq, t.Job, t.Seq, t.Seq).Scan(&anchor, &t.Followup, &t.Recovery); e != nil {
 			return t, e
+		}
+		if anchor == 0 {
+			anchor = t.Seq
 		}
 	}
 	v, err := selection(tx, t.Scope, anchor, false)
@@ -623,6 +712,9 @@ func (s *Store) ClaimLaneResolved(policy telegram.Policy, lane Lane, resolve fun
 	if _, e = tx.Exec(`UPDATE inbox SET state='running' WHERE seq=?`, t.Seq); e != nil {
 		return t, e
 	}
+	if t.Ord, e = assignOrder(tx, t.Seq); e != nil {
+		return t, e
+	}
 	return t, tx.Commit()
 }
 func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) error {
@@ -691,14 +783,18 @@ func (s *Store) Finish(t Turn, text string, stats json.RawMessage, ok bool) erro
 	if e != nil {
 		return e
 	}
-	if t.Job > 0 {
-		prefix := fmt.Sprintf("#%d %s · ", t.Job, state)
+	displayJob := t.Job
+	if t.Followup {
+		displayJob = t.Seq
+	}
+	if displayJob > 0 {
+		prefix := fmt.Sprintf("#%d %s · ", displayJob, state)
 		line, _, _ := strings.Cut(text, "\n")
 		brief := []rune(prefix + line)
 		if len(brief) > 800 {
 			brief = append(brief[:799], '…')
 		}
-		if _, e = tx.Exec(`INSERT OR REPLACE INTO receipts VALUES(?,?,?)`, sk, t.Job, string(brief)); e != nil {
+		if _, e = tx.Exec(`INSERT OR REPLACE INTO receipts VALUES(?,?,?)`, sk, displayJob, string(brief)); e != nil {
 			return e
 		}
 		text = prefix + text

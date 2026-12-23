@@ -201,5 +201,30 @@ func (s *Store) migrateSession() error {
 		}
 	}
 
+	// 6. Move open legacy background rows (job=seq) onto their anchor's job
+	// so follow-ups serialize with and resume their originating session.
+	if _, err = tx.Exec(`UPDATE inbox SET job=coalesce((SELECT a.job FROM background b JOIN inbox a ON a.seq=b.anchor WHERE b.seq=inbox.seq),0)
+		WHERE state IN ('background','queued') AND job=seq AND EXISTS(SELECT 1 FROM background b WHERE b.seq=inbox.seq)`); err != nil {
+		return err
+	}
+
+	// 7. Upgrade clock_start trigger to include background follow-ups on job=0.
+	var clockSQL sql.NullString
+	if err = tx.QueryRow("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='clock_start'").Scan(&clockSQL); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if !clockSQL.Valid || !strings.Contains(clockSQL.String, "cmd='/job'") {
+		if _, err = tx.Exec(`DROP TRIGGER IF EXISTS clock_start;
+			CREATE TRIGGER clock_start AFTER UPDATE OF state ON inbox WHEN (NEW.job>0 OR NEW.cmd='/job') AND NEW.state='running' AND OLD.state='queued' BEGIN
+			INSERT INTO job_clock(seq) VALUES(NEW.seq); END;`); err != nil {
+			return err
+		}
+	}
+
+	// 8. Backfill monotonic turn_order for non-background rows missing an entry.
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO turn_order(seq,ord) SELECT seq,seq FROM inbox WHERE state<>'background'`); err != nil {
+		return err
+	}
+
 	return tx.Commit()
 }

@@ -53,6 +53,7 @@ for raw in sys.stdin:
  if 'group-check' in current:
   assert 'passive-human' in str(msg) and 'passive-bot' in str(msg) and 'other-topic-ignored' not in str(msg)
  if 'Orchid' in current:assert 'Orchid local-only evidence' in str(msg)
+ if 'Lotus' in current:assert 'Lotus local-only evidence' in str(msg)
  print(json.dumps(dict(type="system",subtype="init",session_id=sid,permissionMode="bypassPermissions",tools=tools)))
  if "background fixture" in current:
   assert "stream fixture" in history and "stream fixture" not in current
@@ -110,6 +111,7 @@ for raw in sys.stdin:
 	vault := filepath.Join(dir, "notebook")
 	must(os.Mkdir(vault, 0700))
 	must(os.WriteFile(filepath.Join(vault, "Orchid.md"), []byte("Orchid local-only evidence"), 0600))
+	must(os.WriteFile(filepath.Join(vault, "Lotus.md"), []byte("Lotus local-only evidence"), 0600))
 	g.PeerActive = func(_ context.Context, s telegram.Scope) bool { return s.Sender == 44 || s.Sender == 45 }
 	must(g.AttachHarness(&continuity.Library{Notes: &continuity.Notebook{Vault: vault}}, topics, map[int64]func(context.Context) bool{-10: guard(-10), -11: guard(-11)}))
 	must(g.EnableRouting(codex.Config{Default: "gpt-test", Models: []string{"gpt-test"}}))
@@ -322,7 +324,7 @@ for raw in sys.stdin:
 	out(personal, false)
 	member := msg
 	member.From = telegram.User{ID: 44}
-	member.Text = "@" + relayName + " 옵시디언 Orchid"
+	member.Text = "@" + relayName + " 옵시디언 Lotus"
 	peerSession := out(member, false)
 	if peerSession != first {
 		t.Fatalf("member did not share topic session: got %s want %s", peerSession, first)

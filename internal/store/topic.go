@@ -228,24 +228,29 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 	if t.Resume && !deep && t.Native != "" {
 		// Only skip verbatim exchanges in the active physical transcript.
 		// A rollover or compaction may have dropped earlier assistant messages.
-		prior, err := s.db.Query(`SELECT i.src,i.body,o.sent_id,o.body
+		ord := t.orderSeq()
+		prior, err := s.db.Query(`SELECT i.cmd,i.src,i.body,o.sent_id,o.body
         FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN context_samples m USING(seq)
-        WHERE c.native=? AND c.backend=? AND i.session=? AND i.seq<? AND i.state='done'
-        AND i.cmd='' AND i.job=0 AND o.state='sent' AND o.sent_id IS NOT NULL
-        AND c.seq>=? AND c.seq>coalesce((SELECT max(x.seq) FROM confirmed_turns x JOIN context_samples h USING(seq)
-        WHERE x.native=? AND x.backend=? AND x.seq<? AND h.compacted=1),0)
-        ORDER BY i.seq DESC LIMIT 64`, t.Native, t.HistoryBackend(), sc.SessionKey(), t.Seq, t.floor, t.Native, t.HistoryBackend(), t.Seq)
+        LEFT JOIN turn_order to1 ON to1.seq=c.seq
+        WHERE c.native=? AND c.backend=? AND i.session=? AND coalesce(to1.ord,i.seq)<? AND i.state='done'
+        AND (i.cmd='' OR i.cmd='/job') AND i.job=0 AND o.state='sent' AND o.sent_id IS NOT NULL
+        AND coalesce(to1.ord,c.seq)>=coalesce((SELECT ord FROM turn_order WHERE seq=?),?)
+        AND coalesce(to1.ord,c.seq)>coalesce((SELECT max(coalesce(to2.ord,x.seq)) FROM confirmed_turns x JOIN context_samples h USING(seq) LEFT JOIN turn_order to2 ON to2.seq=x.seq
+        WHERE x.native=? AND x.backend=? AND coalesce(to2.ord,x.seq)<? AND h.compacted=1),0)
+        ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 64`, t.Native, t.HistoryBackend(), sc.SessionKey(), ord, t.floor, t.floor, t.Native, t.HistoryBackend(), ord)
 		if err != nil {
 			return "", err
 		}
 		defer prior.Close()
 		for prior.Next() {
+			var cmd, q, a string
 			var src, mid int64
-			var q, a string
-			if err = prior.Scan(&src, &q, &mid, &a); err != nil {
+			if err = prior.Scan(&cmd, &src, &q, &mid, &a); err != nil {
 				return "", err
 			}
-			known[src] = strings.TrimSpace(q)
+			if cmd == "" {
+				known[src] = strings.TrimSpace(q)
+			}
 			known[mid] = strings.TrimSpace(a)
 		}
 		if err = prior.Err(); err != nil {

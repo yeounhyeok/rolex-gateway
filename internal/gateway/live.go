@@ -101,7 +101,7 @@ func (l *Live) finish() {
 // Copy text and its completion flag under one lock so a new, unfinished
 // token cannot be rendered with the previous message's completion flag.
 type LiveView struct {
-	Job                     int64
+	Seq, Job                int64
 	Followup                bool
 	ToolCount               int
 	Tools                   []string
@@ -114,7 +114,7 @@ type LiveView struct {
 func (l *Live) View() LiveView {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return LiveView{Job: l.Job, Followup: l.Followup, ToolCount: l.toolCount, Tools: append([]string(nil), l.tools...), Text: l.text.String(), Note: l.Note,
+	return LiveView{Seq: l.Seq, Job: l.Job, Followup: l.Followup, ToolCount: l.toolCount, Tools: append([]string(nil), l.tools...), Text: l.text.String(), Note: l.Note,
 		Complete: l.complete, Compacting: l.compacting, Version: l.version,
 		Started: l.Started, LastTool: l.lastTool, Done: l.done}
 }
