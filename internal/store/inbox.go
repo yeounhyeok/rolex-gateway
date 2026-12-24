@@ -251,7 +251,7 @@ func (s *Store) AcceptWithActivity(in telegram.Input, activity Activity) (Action
 		a.Job = a.Seq
 	case "":
 		if in.ReplyID != 0 {
-			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state IN ('sent','restart_wait','restart_ready') UNION ALL SELECT seq,sent_id FROM progress WHERE state='sent') o USING(seq) WHERE i.session=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/usage','/jobs','/model','/backend','/new','/restart','/stop','/now','/help','/start')))`, skey, in.ReplyID).Scan(&a.Job)
+			e = tx.QueryRow(`SELECT i.job FROM inbox i JOIN (SELECT seq,sent_id FROM outbox WHERE state IN ('sent','restart_wait','restart_ready') UNION ALL SELECT seq,sent_id FROM progress WHERE state IN ('sent','retired')) o USING(seq) WHERE i.session=? AND o.sent_id=? AND ((i.job=0 AND i.state IN ('queued','redirected') AND i.cmd='') OR (i.cmd IN ('','/job','/skill','/continue') AND i.state IN ('running','done')) OR (i.job=0 AND i.state IN ('refused','unknown','rejected')) OR (i.job=0 AND i.state='done' AND i.cmd IN ('/status','/usage','/jobs','/model','/backend','/new','/restart','/stop','/now','/help','/start')))`, skey, in.ReplyID).Scan(&a.Job)
 			if errors.Is(e, sql.ErrNoRows) {
 				state = "rejected"
 				reply = "이 대화에서 확인할 수 없는 답장입니다."

@@ -9,6 +9,32 @@ import (
 	"rolex/internal/telegram"
 )
 
+func TestRetiredPreviewStillRoutesReply(t *testing.T) {
+	db, s, p := chatDB(t)
+	v := chatTurn(t, db, s, p, 1, "run")
+	ensure(t, db.TrackLive(v.Seq, 100))
+	ensure(t, db.TrackLive(v.Seq, 101))
+	ensure(t, db.RetireLive(v.Seq, 100))
+	ensure(t, db.Finish(v, "answer", nil, true))
+	d, err := db.TakeDelivery()
+	ensure(t, err)
+	ensure(t, db.CompleteDelivery(d, 102, false))
+	ids, err := db.AnswerProgress(d, 102)
+	ensure(t, err)
+	if len(ids) != 1 || ids[0] != 101 {
+		t.Fatal("stale cleanup", ids)
+	}
+	in := telegram.Input{Scope: s, Text: "follow-up", UpdateID: 2, MessageID: 103, ReplyID: 100}
+	if ok, err := db.KnownReply(in); err != nil || !ok {
+		t.Fatal("lost reply binding", err)
+	}
+	a, err := db.Accept(in)
+	ensure(t, err)
+	if !a.Queued || a.Job != v.Job {
+		t.Fatal("lost reply in flight", a)
+	}
+}
+
 func TestProgressQuestion(t *testing.T) {
 	in := telegram.Input{Scope: telegram.Scope{Bot: "hermes_rolex_bot"}}
 	for _, q := range []string{"언제끝나? @hermes_rolex_bot", "@hermes_rolex_bot 뭐하니", "지금 뭐 하고 있어?", "@HERMES_ROLEX_BOT 얼마나 남았어?", "끝났어?", "어디까지 됐니", "#496 진행 상황?", "??"} {

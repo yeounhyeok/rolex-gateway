@@ -28,6 +28,14 @@ func (s *Store) TrackLive(seq, mid int64) error {
 	}
 	return tx.Commit()
 }
+
+// RetireLive keeps the message binding for replies already on their way,
+// but removes a confirmed deletion from the final cleanup set.
+func (s *Store) RetireLive(seq, mid int64) error {
+	_, err := s.db.Exec("UPDATE progress SET state='retired' WHERE seq=? AND sent_id=? AND state='sent'", seq, mid)
+	return err
+}
+
 func (s *Store) Notice(in telegram.Input, body string) error {
 	tx, e := s.db.Begin()
 	if e != nil {

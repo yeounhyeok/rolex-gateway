@@ -133,8 +133,38 @@ func renderLive(tools []string, text string) string {
 // liveStep runs on the delivery goroutine only: it creates, edits and retires live messages.
 // A failed edit never retries in a tight loop and never changes what the durable outbox sends.
 type liveWire interface {
+	progressCleaner
 	Send(context.Context, store.Delivery) (int64, error)
 	Edit(context.Context, telegram.Scope, int64, string) error
+}
+
+// Move a new explanation below intervening chat messages. Keep the previous
+// preview until the replacement is confirmed and recorded for final cleanup.
+func publishPreview(ctx context.Context, wire liveWire, db *store.Store, l *gateway.Live, body string) bool {
+	old := l.Msg
+	d := store.Delivery{Scope: l.Scope, Source: l.Source, Seq: l.Seq, Job: l.Job, Body: body, ProgressID: 1}
+	id, err := wire.Send(ctx, d)
+	if err != nil || id <= 0 || id == l.Source || id == old {
+		fmt.Fprintf(os.Stderr, "seq=%d telegram preview send unconfirmed\n", l.Seq)
+		return false
+	}
+	cleanup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := db.TrackLive(l.Seq, id); err != nil {
+		fmt.Fprintf(os.Stderr, "seq=%d could not persist live id\n", l.Seq)
+		_ = wire.DeleteProgress(cleanup, l.Scope, id)
+		return false
+	}
+	l.Msg = id
+	if old > 0 && old != l.Source {
+		if err := wire.DeleteProgress(cleanup, l.Scope, old); err != nil {
+			// Leave it pending for cleanProgress after final delivery.
+			fmt.Fprintf(os.Stderr, "seq=%d telegram preview cleanup deferred\n", l.Seq)
+		} else if err := db.RetireLive(l.Seq, old); err != nil {
+			fmt.Fprintf(os.Stderr, "seq=%d could not retire live id\n", l.Seq)
+		}
+	}
+	return true
 }
 
 // Each forum shares one edit budget across topics. Allow a quick initial
@@ -241,16 +271,11 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 			}
 		case l.Msg == 0:
 			body := liveProgress(v, now)
-			id, err := wire.Send(ctx, store.Delivery{Scope: l.Scope, Source: l.Source, Seq: l.Seq, Job: l.Job, Body: body, ProgressID: 1})
-			if err != nil || id <= 0 {
-				fmt.Fprintln(os.Stderr, "relay live placeholder failed:", err)
+			if !publishPreview(ctx, wire, db, l, body) {
 				g.LiveDrop(l.Seq)
 				continue
 			}
-			l.Msg, l.Edited, l.Shown, l.LastBody = id, now, version, body
-			if err := db.TrackLive(l.Seq, id); err != nil {
-				fmt.Fprintln(os.Stderr, "could not persist live id")
-			}
+			l.Edited, l.Shown, l.LastBody, l.ShownBlock = now, version, body, v.VisibleBlock()
 		case !done.IsZero():
 			if now.Sub(done) > 90*time.Second {
 				_ = wire.Edit(ctx, l.Scope, l.Msg, "⚠️ 응답이 전달되지 않았습니다. 다시 요청해 주세요.")
@@ -275,6 +300,14 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 				continue
 			}
 			l.Edited = now
+			if block := v.VisibleBlock(); block > l.ShownBlock {
+				// Never replay an ambiguous send on the next token or tick.
+				l.ShownBlock = block
+				if publishPreview(ctx, wire, db, l, body) {
+					l.Shown, l.LastBody = version, body
+					continue
+				}
+			}
 			if err := wire.Edit(ctx, l.Scope, l.Msg, body); err == nil {
 				l.Shown, l.LastBody = version, body
 			} else {

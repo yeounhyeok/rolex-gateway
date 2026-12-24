@@ -68,3 +68,27 @@ func TestLiveCompletedMessage(t *testing.T) {
 		t.Fatal(l.View())
 	}
 }
+
+func TestVisibleBlockTracksExplanations(t *testing.T) {
+	l := &Live{}
+	l.add(backend.ToolMark + "🔧 Bash")
+	if l.View().VisibleBlock() != 0 {
+		t.Fatal("tool-only preview")
+	}
+	l.add("첫 설명")
+	first := l.View().VisibleBlock()
+	l.add("\n\n이어지는 문단")
+	l.completeText("첫 설명\n\n이어지는 문단")
+	if first == 0 || l.View().VisibleBlock() != first {
+		t.Fatal("a paragraph or completion split the same message")
+	}
+	l.add("다음")
+	v := l.View()
+	if v.VisibleBlock() <= first {
+		t.Fatal("two messages without a tool were combined")
+	}
+	v.Text = "첫 설명\n\n이어지는 문단\n" // last partial word withheld by group filter
+	if v.VisibleBlock() != 0 {
+		t.Fatal("invisible block bumped the previous explanation")
+	}
+}

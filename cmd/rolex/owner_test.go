@@ -77,6 +77,17 @@ for raw in sys.stdin:
   text="자료를 확인한 뒤 채택하겠습니다."
   print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text=text)))))
   print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="text",text=text)]))),flush=True)
+  def wait_for(stage):
+   for _ in range(150):
+    if os.path.exists(home+"/"+stage):return
+    time.sleep(.03)
+  wait_for("next-tool")
+  print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name="Read")]))),flush=True)
+  wait_for("next-text")
+  print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text="확인 결과")))),flush=True)
+  wait_for("more-text")
+  print(json.dumps(dict(type="stream_event",session_id=sid,event=dict(delta=dict(type="text_delta",text="입니다.")))))
+  print(json.dumps(dict(type="assistant",session_id=sid,message=dict(content=[dict(type="text",text="확인 결과입니다.")]))),flush=True)
   for _ in range(100):
    if os.path.exists(home+"/released"):break
    time.sleep(.03)
@@ -295,6 +306,7 @@ for raw in sys.stdin:
 	if !strings.Contains(wire.body, "🧠 이전 대화 정리 중") {
 		t.Fatal(wire.body)
 	}
+	initialID := preview.Msg
 	preview.Edited = time.Now().Add(-liveGap)
 	must(os.WriteFile(filepath.Join(dir, "compact-released"), nil, 0600))
 	deadline := time.Now().Add(3 * time.Second)
@@ -315,6 +327,39 @@ for raw in sys.stdin:
 	if strings.Contains(wire.body, "정리 중") || !strings.Contains(wire.body, "🔧 Bash") || !strings.HasSuffix(wire.body, "자료를 확인한 뒤 채택하겠습니다.") || strings.Contains(wire.body, "secret-command") {
 		t.Fatal("shared live preview", wire.body)
 	}
+	if preview.Msg == initialID || wire.sends != 2 || wire.last.ProgressID == 0 || wire.last.Source != preview.Source || len(wire.deleted) != 1 || wire.deleted[0] != initialID {
+		t.Fatal("first visible explanation should replace the silent placeholder", preview.Msg, wire.sends, wire.deleted)
+	}
+	advance := func(stage string, ready func(gateway.LiveView) bool) {
+		t.Helper()
+		must(os.WriteFile(filepath.Join(dir, stage), nil, 0600))
+		until := time.Now().Add(3 * time.Second)
+		for !ready(preview.View()) {
+			if time.Now().After(until) {
+				t.Fatal("missing stream stage", stage)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		preview.Edited = time.Now().Add(-liveGap)
+		edits.liveStep(ctx, g, &wire, db, owner, topics)
+	}
+	firstID := preview.Msg
+	advance("next-tool", func(v gateway.LiveView) bool { return v.ToolCount == 2 })
+	if preview.Msg != firstID || wire.sends != 2 || !strings.Contains(wire.body, "🔧 Read") {
+		t.Fatal("tool should edit in place", wire.body)
+	}
+	wire.failDelete = firstID
+	advance("next-text", func(v gateway.LiveView) bool { return strings.HasSuffix(v.Text, "확인 결과") })
+	wire.failDelete = 0
+	secondID := preview.Msg
+	if secondID == firstID || wire.sends != 3 || len(wire.deleted) != 2 || wire.deleted[1] != firstID || !strings.Contains(wire.body, "확인 ▍") {
+		t.Fatal("new explanation did not move", wire.body, wire.deleted)
+	}
+	advance("more-text", func(v gateway.LiveView) bool { return v.Complete })
+	if preview.Msg != secondID || wire.sends != 3 || len(wire.deleted) != 2 || !strings.HasSuffix(wire.body, "확인 결과입니다.") {
+		t.Fatal("same explanation should finish in place", wire.body)
+	}
+	wire.deleted = nil
 	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))
 	must(<-end)
 	var sent store.Delivery
@@ -336,7 +381,7 @@ for raw in sys.stdin:
 	cleanProgress(ctx, db, &wire, wrong, final)
 	cleanProgress(ctx, db, &wire, sent, final+1)
 	cleanProgress(ctx, db, &wire, sent, final)
-	if len(wire.deleted) != 1 || wire.deleted[0] != preview.Msg {
+	if len(wire.deleted) != 2 || !(wire.deleted[0] == firstID && wire.deleted[1] == secondID || wire.deleted[0] == secondID && wire.deleted[1] == firstID) {
 		t.Fatal("wrong cleanup", wire.deleted)
 	}
 	checkLiveHandoff(t, ctx, dir, g, db, owner, topics, preview)
@@ -437,12 +482,13 @@ func TestProtectSharedReply(t *testing.T) {
 }
 
 type fakeUpdates struct {
-	acks    int
-	menu    telegram.Menu
-	body    string
-	last    store.Delivery
-	deleted []int64
-	sends   int64
+	failDelete int64
+	acks       int
+	menu       telegram.Menu
+	body       string
+	last       store.Delivery
+	deleted    []int64
+	sends      int64
 }
 
 func (w *fakeUpdates) AnswerButton(context.Context, string, string) error { w.acks++; return nil }
@@ -461,6 +507,9 @@ func (w *fakeUpdates) DeleteProgress(_ context.Context, s telegram.Scope, id int
 		return telegram.Denied
 	}
 	w.deleted = append(w.deleted, id)
+	if id == w.failDelete {
+		return context.DeadlineExceeded
+	}
 	return nil
 }
 func (w *fakeUpdates) Edit(_ context.Context, _ telegram.Scope, _ int64, body string) error {

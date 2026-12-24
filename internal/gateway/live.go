@@ -20,6 +20,7 @@ type Live struct {
 	Msg              int64
 	Edited           time.Time
 	Shown            int
+	ShownBlock       int // last visible text block handled by the delivery goroutine
 	LastBody         string
 	compacting       bool
 	complete         bool
@@ -27,6 +28,7 @@ type Live struct {
 	mu               sync.Mutex
 	tools            []string
 	text             strings.Builder
+	blockStart       int
 	gap              bool
 	version          int
 	done             time.Time
@@ -86,6 +88,7 @@ func (l *Live) add(s string) {
 		l.complete = false
 		if l.gap {
 			l.text.WriteString("\n\n")
+			l.blockStart = l.text.Len()
 			l.gap = false
 		}
 		l.text.WriteString(s)
@@ -106,6 +109,7 @@ type LiveView struct {
 	ToolCount               int
 	Tools                   []string
 	Text, Note              string
+	blockStart              int
 	Complete, Compacting    bool
 	Version                 int
 	Started, LastTool, Done time.Time
@@ -115,8 +119,18 @@ func (l *Live) View() LiveView {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return LiveView{Seq: l.Seq, Job: l.Job, Followup: l.Followup, ToolCount: l.toolCount, Tools: append([]string(nil), l.tools...), Text: l.text.String(), Note: l.Note,
-		Complete: l.complete, Compacting: l.compacting, Version: l.version,
+		Complete: l.complete, Compacting: l.compacting, Version: l.version, blockStart: l.blockStart,
 		Started: l.Started, LastTool: l.lastTool, Done: l.done}
+}
+
+// VisibleBlock identifies a provider text block by its one-based byte offset.
+// Apply audience filtering to Text first. A held-back word, tool or clock
+// update must not bump the previous explanation to the bottom of the chat.
+func (v LiveView) VisibleBlock() int {
+	if v.Note != "" || len(v.Text) <= v.blockStart || strings.TrimSpace(v.Text[v.blockStart:]) == "" {
+		return 0
+	}
+	return v.blockStart + 1
 }
 
 // LiveTurns lists active or just-finished chat turns (empty unless EnableLive was used).
