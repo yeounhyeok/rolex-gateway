@@ -45,6 +45,10 @@ class EfficiencyTest(unittest.TestCase):
         self.assertEqual(usage.summarize(groups['subscription 2'][1])['fresh'],17)
         self.assertEqual(len(groups['model / chat / pressure'][1]),1)
         self.assertNotIn('subscription 1',groups)
+        db.execute("UPDATE inbox SET job=0,cmd='/job' WHERE seq=5")
+        groups,_,_=usage.report(db,1,10000)
+        self.assertEqual(len(groups['model / job'][1]),1)
+        self.assertEqual(len(groups['model / chat'][1]),1)
 
     def test_watch_needs_two_cohorts(self):
         a=usage.summarize([(4000,6000,50,2,1000,'resume',0)]*12)

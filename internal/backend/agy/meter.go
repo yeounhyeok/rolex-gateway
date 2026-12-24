@@ -123,10 +123,15 @@ func (s *Stream) latest(content string) (measurement, bool) {
 	if len(data) == 0 {
 		return measurement{}, false
 	}
+	return parseTurn(data, content, s.Model)
+}
+
+func parseTurn(data []byte, content, model string) (measurement, bool) {
 	scan := bufio.NewScanner(bytes.NewReader(data))
 	scan.Buffer(make([]byte, 65536), len(data)+1)
 	want := "<USER_REQUEST>\n" + strings.TrimSpace(content) + "\n</USER_REQUEST>"
 	var m measurement
+	var parts []string
 	matched := false
 	next := 0
 	for scan.Scan() {
@@ -153,7 +158,7 @@ func (s *Stream) latest(content string) (measurement, bool) {
 		switch v.Type {
 		case "PLANNER_RESPONSE":
 			n := v.values()
-			if v.Source != "MODEL" || v.Status != "DONE" || v.Model != s.Model || n == nil || n.Input+n.Read == 0 || n.Output == 0 {
+			if v.Source != "MODEL" || v.Status != "DONE" || v.Model != model || n == nil || n.Input+n.Read == 0 || n.Output == 0 {
 				return measurement{}, false
 			}
 			m.rejected = false
@@ -166,6 +171,10 @@ func (s *Stream) latest(content string) (measurement, bool) {
 			m.answer = strings.TrimSpace(v.Content)
 			if len(v.Tools) > 0 {
 				m.answer = ""
+			} else if m.answer != "" {
+				// result.response joins assistant messages across intermediate
+				// tool calls. Neither tool output nor thinking is reply text.
+				parts = append(parts, v.Content)
 			}
 		case "ERROR_MESSAGE":
 			if v.Source == "SYSTEM" && v.Status == "DONE" && v.Error == 503 {
@@ -182,6 +191,11 @@ func (s *Stream) latest(content string) (measurement, bool) {
 			m.rejected = false
 			m.answer = ""
 		}
+	}
+	// Keep the terminal-response requirement even when an earlier part
+	// happened to match. Never count a trailing tool or error as a result.
+	if m.answer != "" && len(parts) > 1 {
+		m.answer = strings.TrimSpace(strings.Join(parts, "\n"))
 	}
 	return m, matched && scan.Err() == nil
 }
@@ -206,7 +220,7 @@ func (s *Stream) measure(ctx context.Context, content, answer string, raw counte
 			case <-time.After(delay):
 			}
 		}
-		if m, ok := s.latest(content); ok && m.Calls > 0 && m.answer == strings.TrimSpace(answer) {
+		if m, ok := s.latest(content); ok && m.Calls > 0 && m.answer != "" && m.answer == strings.TrimSpace(answer) {
 			last, _ := json.Marshal(m.last)
 			return m.stats(), last
 		}

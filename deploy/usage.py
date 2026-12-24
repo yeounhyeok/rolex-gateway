@@ -41,7 +41,7 @@ def report(db, hours, now, by_mode=False):
     has_new = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_metrics'").fetchone()
     fields = 'm.tools,m.elapsed_ms,m.mode,m.corrected' if has_new else 'NULL,NULL,NULL,NULL'
     join = 'LEFT JOIN turn_metrics m USING(seq)' if has_new else ''
-    sql = f"""SELECT i.created,i.job,t.slot,a.label,u.stats,{fields}
+    sql = f"""SELECT i.created,(i.job<>0 OR i.cmd='/job'),t.slot,a.label,u.stats,{fields}
         FROM inbox i JOIN turn_account t USING(seq) JOIN outbox o USING(seq)
         LEFT JOIN answer_models a USING(seq) LEFT JOIN usage u USING(seq) {join}
         WHERE i.created>=? AND i.created<? AND i.state='done' AND o.state='sent'"""

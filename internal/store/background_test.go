@@ -423,3 +423,55 @@ func TestBackgroundInheritsParentLaneAndOrder(t *testing.T) {
 		t.Fatal("/stop <bgSeq> deleted job=0 binding while background was not running")
 	}
 }
+
+func TestBackgroundContextRespectsRetainedTranscript(t *testing.T) {
+	db, scope, policy := chatDB(t)
+	finish := func(turn Turn, answer string) {
+		turn.Backend = "claude"
+		turn.LastUsage = []byte(`{"input_tokens":12,"cache_read_input_tokens":13,"cache_creation_input_tokens":0,"output_tokens":8}`)
+		ensure(t, db.Finish(turn, answer, nil, true))
+		d, err := db.TakeDelivery()
+		ensure(t, err)
+		ensure(t, db.CompleteDelivery(d, 300+turn.Seq, false))
+	}
+	first := chatTurn(t, db, scope, policy, 1, "question")
+	finish(first, "launched")
+	_, err := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,session,job,cmd,body,src,state)
+		VALUES(2,'test_bot',-2,?,?,0,'/job','verify counts',1,'background');
+		INSERT INTO background(seq,parent,anchor,token,started,result) VALUES(2,1,1,'tok',unixepoch(),0)`, scope.Key(), scope.SessionKey())
+	ensure(t, err)
+	ensure(t, db.CloseBackground(Background{Seq: 2, Token: "tok"}))
+	follow, err := db.Claim(policy)
+	ensure(t, err)
+	follow.Backend = "claude"
+	check := func(v Turn, wants ...string) {
+		t.Helper()
+		h, err := db.BackgroundContext(&v)
+		ensure(t, err)
+		if len(wants) == 0 && h != "" {
+			t.Fatal("duplicate", h)
+		}
+		for _, w := range wants {
+			if !strings.Contains(h, w) {
+				t.Fatal("missing handoff", w, h)
+			}
+		}
+	}
+	if !follow.Resume || !strings.Contains(follow.Text, "verify counts") {
+		t.Fatal("missing task")
+	}
+	check(follow)
+	other := follow
+	other.Alternate = true
+	check(other, "question", "launched")
+	finish(follow, "verified")
+	next := chatTurn(t, db, scope, policy, 3, "continue")
+	next.Backend = "claude"
+	check(next)
+	other = next
+	other.Backend = "codex"
+	check(other, "verified")
+	_, err = db.db.Exec("UPDATE context_samples SET compacted=1 WHERE seq=2")
+	ensure(t, err)
+	check(next, "verified")
+}

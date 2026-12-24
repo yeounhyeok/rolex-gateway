@@ -62,18 +62,30 @@ func checkLiveHandoff(t *testing.T, ctx context.Context, dir string, g *gateway.
 		t.Fatal("duplicate job heartbeat", err)
 	}
 	wrong := store.Delivery{Seq: 222, Job: 0, Scope: l.Scope, Source: l.Source, ProgressID: 1}
-	if finishLive(ctx, g, &wire, &wrong) != 0 || g.LiveFor(222) == nil {
+	if livePrefix(g, wrong) != "" || g.LiveFor(222) == nil {
 		t.Fatal("progress consumed live preview")
 	}
 	must(os.WriteFile(filepath.Join(dir, "background-released"), nil, 0600))
 	must(<-done)
+	var sent store.Delivery
+	var final int64
 	must(g.Deliver(ctx, func(ctx context.Context, d store.Delivery) (int64, error) {
-		id := finishLive(ctx, g, &wire, &d)
-		if id != l.Msg || d.Job != 0 || d.Seq != 222 || d.Scope != parent.Scope || d.Source != parent.Source {
+		id, err := sendResponse(ctx, g, &wire, d)
+		sent, final = d, id
+		if id == l.Msg || d.Job != 0 || d.Seq != 222 || wire.last.ProgressID != 0 || wire.last.Scope != parent.Scope || wire.last.Source != parent.Source {
 			t.Fatal("wrong destination")
 		}
-		return id, nil
+		return id, err
 	}))
+	cleanProgress(ctx, db, &wire, sent, final)
+	if len(wire.deleted) != 1 || wire.deleted[0] != l.Msg || wire.sends != 2 {
+		t.Fatal("preview cleanup", wire.deleted)
+	}
+	var stored int64
+	must(inspect.QueryRow("SELECT sent_id FROM outbox WHERE seq=222 AND state='sent'").Scan(&stored))
+	if stored != final {
+		t.Fatal("reply binding still points to preview")
+	}
 	for _, want := range []string{"🔧 Bash × 17", "⏱ 후속 처리", "도구 17회", "#222 done"} {
 		if !strings.Contains(wire.body, want) {
 			t.Fatal(wire.body)

@@ -18,7 +18,7 @@ func TestCompactionPercentage(t *testing.T) {
 
 func TestOwnerOutputLimit(t *testing.T) {
 	cfg := Config{Home: t.TempDir(), ownerHome: t.TempDir()}
-	if !slices.Contains(cfg.env(), "BASH_MAX_OUTPUT_LENGTH=6000") {
+	if !slices.Contains(cfg.env(), "BASH_MAX_OUTPUT_LENGTH=4000") {
 		t.Fatal("owner shell output limit missing")
 	}
 }

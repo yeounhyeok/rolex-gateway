@@ -56,6 +56,24 @@ func TestMeterIncompleteAndMismatchedTurns(t *testing.T) {
 		}
 	}
 }
+
+func TestMeterMultipleAssistantPartsOnColdResume(t *testing.T) {
+	part := strings.Replace(strings.Replace(finalStep, "OK\\n", "working", 1), ":5,", ":3,", 1)
+	s := testLog(t, inputStep+part+toolStep+finalStep)
+	raw, last := s.measure(context.Background(), "request", "working\nOK\n", counters{})
+	var u meter
+	var tail tokens
+	if json.Unmarshal(raw, &u) != nil || json.Unmarshal(last, &tail) != nil ||
+		u.Calls != 3 || u.Tools != 2 || u.Output != 323 || u.Input != 2140 ||
+		u.Read != 14600 || tail.Input != 320 || tail.Output != 123 {
+		t.Fatalf("split reply counters %s last %s", raw, last)
+	}
+	for _, invalid := range []string{"OK", "working", "other\nOK", "OK\nworking"} {
+		if u, v := s.measure(context.Background(), "request", invalid, counters{}); u != nil || v != nil {
+			t.Fatal("accepted mismatched or incomplete answer", invalid)
+		}
+	}
+}
 func TestMissingLogUsesOnlyKnownDelta(t *testing.T) {
 	s := &Stream{Config: setup(t, "ok"), Conversation: convID, id: convID}
 	for i, n := range [][3]int64{{2000, 18000, 250}, {2100, 23000, 300}, {500, 0, 5}} {

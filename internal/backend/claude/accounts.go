@@ -38,7 +38,7 @@ func (c Config) env() []string {
 		"CLAUDE_CODE_AUTO_COMPACT_WINDOW=" + strconv.Itoa(backend.ContextCap+20000),
 		"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=" + strconv.Itoa(backend.CompactPercent)}
 	if c.ownerHome != "" {
-		env = append(env, "BASH_MAX_OUTPUT_LENGTH=6000")
+		env = append(env, "BASH_MAX_OUTPUT_LENGTH=4000")
 		runtime := "/run/user/" + strconv.Itoa(os.Geteuid())
 		if os.Getenv("XDG_RUNTIME_DIR") == runtime {
 			env = append(env, "XDG_RUNTIME_DIR="+runtime)

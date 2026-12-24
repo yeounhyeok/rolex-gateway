@@ -6,6 +6,26 @@ import (
 	"strings"
 )
 
+// Evidence that an exchange is already in this physical transcript. Never
+// assume that a previous login, pre-compaction text or an undelivered reply
+// is visible. The background path only needs IDs, not message bodies.
+func (s *Store) retainedTurns(t Turn, idsOnly bool) (*sql.Rows, error) {
+	fields := "i.cmd,i.src,i.body,o.sent_id,o.body"
+	if idsOnly {
+		fields = "i.seq"
+	}
+	ord := t.orderSeq()
+	return s.db.Query("SELECT "+fields+`
+        FROM confirmed_turns c JOIN inbox i USING(seq) JOIN outbox o USING(seq) JOIN context_samples m USING(seq)
+        LEFT JOIN turn_order to1 ON to1.seq=c.seq
+        WHERE c.native=? AND c.backend=? AND i.session=? AND coalesce(to1.ord,i.seq)<? AND i.state='done'
+        AND (i.cmd='' OR i.cmd='/job') AND i.job=0 AND o.state='sent' AND o.sent_id IS NOT NULL
+        AND coalesce(to1.ord,c.seq)>=coalesce((SELECT ord FROM turn_order WHERE seq=?),?)
+        AND coalesce(to1.ord,c.seq)>coalesce((SELECT max(coalesce(to2.ord,x.seq)) FROM confirmed_turns x JOIN context_samples h USING(seq) LEFT JOIN turn_order to2 ON to2.seq=x.seq
+        WHERE x.native=? AND x.backend=? AND coalesce(to2.ord,x.seq)<? AND h.compacted=1),0)
+        ORDER BY coalesce(to1.ord,i.seq) DESC LIMIT 64`, t.Native, t.HistoryBackend(), t.Scope.SessionKey(), ord, t.floor, t.floor, t.Native, t.HistoryBackend(), ord)
+}
+
 // An external command has its own job number and session. Link it to its
 // originating chat by the durable anchor, not the most recent active worker.
 type workNote struct {
@@ -26,6 +46,9 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 		return "", err
 	}
 	var notes []workNote
+	// Keep active status even on a warm transcript. De-duplicate only
+	// completed exchanges, and never omit the actual follow-up instructions.
+	var history []workNote
 	if t.Followup {
 		// A delayed notification can have a smaller seq than the chat turns
 		// which ran while its command was executing. Read by anchor instead.
@@ -42,7 +65,7 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		notes = append(notes, workNote{anchor, 0, "원래 요청", handoffField(original, 420)})
+		history = append(history, workNote{anchor, 0, "원래 요청", handoffField(original, 420)})
 		rows, err := s.db.Query(`SELECT i.seq,i.cmd,i.body,o.body FROM inbox i JOIN outbox o USING(seq) LEFT JOIN turn_order to1 ON to1.seq=i.seq
  WHERE i.session=? AND i.state='done' AND o.state='sent' AND (i.seq=? OR
  (i.job=0 AND (i.cmd='' OR i.cmd='/job') AND coalesce(to1.ord,i.seq)>? AND coalesce(to1.ord,i.seq)<?)) ORDER BY i.seq=? DESC,coalesce(to1.ord,i.seq) DESC LIMIT 3`, key, parent, anchorOrd, ord, parent)
@@ -66,13 +89,14 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 				}
 				q = handoffField(q, 220) + " → "
 			}
-			notes = append(notes, workNote{id, 0, "이미 전달한 답변", q + handoffField(a, 360)})
+			history = append(history, workNote{id, 0, "이미 전달한 답변", q + handoffField(a, 360)})
 		}
 		if err = rows.Err(); err != nil {
 			return "", err
 		}
 		rows.Close()
 	}
+	previous := len(history)
 	// A result becomes eligible only after confirmed delivery. Record its
 	// inclusion only when this new turn succeeds, scoped to the actual CLI.
 	rows, err := s.db.Query(`SELECT i.seq,b.parent,i.state,b.result,coalesce(m.title,''),
@@ -107,7 +131,7 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 		if state == "done" {
 			n.Phase = "후속 답변 전달됨"
 			n.Detail = handoffField(body, 850)
-			t.backgroundRead = append(t.backgroundRead, n.ID)
+			history = append(history, n)
 		} else {
 			n.Phase = "백그라운드 실행 중"
 			if state == "running" {
@@ -122,11 +146,47 @@ func (s *Store) BackgroundContext(t *Turn) (string, error) {
 				title = body
 			}
 			n.Detail = handoffField(title, 180)
+			notes = append(notes, n)
 		}
-		notes = append(notes, n)
 	}
-	if err = rows.Err(); err != nil || len(notes) == 0 {
+	if err = rows.Err(); err != nil {
 		return "", err
+	}
+	if len(history) > 0 {
+		known := make(map[int64]bool)
+		if t.Resume && t.Job == 0 && t.Native != "" && t.Bridge == "" {
+			prior, err := s.retainedTurns(*t, true)
+			if err != nil {
+				return "", err
+			}
+			defer prior.Close()
+			for prior.Next() {
+				var id int64
+				if err = prior.Scan(&id); err != nil {
+					return "", err
+				}
+				known[id] = true
+			}
+			if err = prior.Err(); err != nil {
+				return "", err
+			}
+		}
+		for index, n := range history {
+			if known[n.ID] {
+				continue
+			}
+			if index >= previous {
+				t.backgroundRead = append(t.backgroundRead, n.ID)
+			}
+			notes = append(notes, n)
+			// The anchor and its first answer can share an ID.
+			if index != 0 || !t.Followup {
+				known[n.ID] = true
+			}
+		}
+	}
+	if len(notes) == 0 {
+		return "", nil
 	}
 	data, err := json.Marshal(notes)
 	if err != nil {

@@ -151,3 +151,16 @@ func TestBackgroundConversationBridge(t *testing.T) {
 	reset := chatTurn(t, db, s, p, 7, "fresh")
 	check(&reset)
 }
+
+func TestCleanupRequiresSuccessfulMatchingDelivery(t *testing.T) {
+	db, s, p := chatDB(t)
+	v := chatTurn(t, db, s, p, 1, "run")
+	ensure(t, db.TrackLive(v.Seq, 100))
+	ensure(t, db.Finish(v, "answer", nil, true))
+	d, err := db.TakeDelivery()
+	ensure(t, err)
+	ensure(t, db.CompleteDelivery(d, 0, false))
+	if ids, err := db.AnswerProgress(d, 999); err != nil || len(ids) != 0 {
+		t.Fatal("ambiguous send must retain preview", ids, err)
+	}
+}

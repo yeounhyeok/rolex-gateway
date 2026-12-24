@@ -317,7 +317,28 @@ for raw in sys.stdin:
 	}
 	must(os.WriteFile(filepath.Join(dir, "released"), nil, 0600))
 	must(<-end)
-	must(g.Deliver(ctx, func(ctx context.Context, d store.Delivery) (int64, error) { return finishLive(ctx, g, &wire, &d), nil }))
+	var sent store.Delivery
+	var final int64
+	must(g.Deliver(ctx, func(ctx context.Context, d store.Delivery) (int64, error) {
+		id, err := sendResponse(ctx, g, &wire, d)
+		sent, final = d, id
+		cleanProgress(ctx, db, &wire, d, id)
+		if len(wire.deleted) != 0 {
+			t.Fatal("deleted before commit")
+		}
+		return id, err
+	}))
+	if final == preview.Msg || wire.last.ProgressID != 0 || wire.last.Source != preview.Source || !strings.Contains(wire.body, "🔧 Bash") || !strings.Contains(wire.body, "컨텍스트") {
+		t.Fatal("expected a fresh, attributed final reply", wire.body)
+	}
+	wrong := sent
+	wrong.Scope.Thread++
+	cleanProgress(ctx, db, &wire, wrong, final)
+	cleanProgress(ctx, db, &wire, sent, final+1)
+	cleanProgress(ctx, db, &wire, sent, final)
+	if len(wire.deleted) != 1 || wire.deleted[0] != preview.Msg {
+		t.Fatal("wrong cleanup", wire.deleted)
+	}
 	checkLiveHandoff(t, ctx, dir, g, db, owner, topics, preview)
 	personal := msg
 	personal.Text = "@" + relayName + " 옵시디언 Orchid"
@@ -416,9 +437,12 @@ func TestProtectSharedReply(t *testing.T) {
 }
 
 type fakeUpdates struct {
-	acks int
-	menu telegram.Menu
-	body string
+	acks    int
+	menu    telegram.Menu
+	body    string
+	last    store.Delivery
+	deleted []int64
+	sends   int64
 }
 
 func (w *fakeUpdates) AnswerButton(context.Context, string, string) error { w.acks++; return nil }
@@ -428,7 +452,16 @@ func (w *fakeUpdates) EditMenu(_ context.Context, _ telegram.Scope, _ int64, m t
 }
 func (w *fakeUpdates) Send(_ context.Context, d store.Delivery) (int64, error) {
 	w.body = d.Body
-	return 899, nil
+	w.last = d
+	w.sends++
+	return 899 + w.sends, nil
+}
+func (w *fakeUpdates) DeleteProgress(_ context.Context, s telegram.Scope, id int64) error {
+	if w.last.Scope != s {
+		return telegram.Denied
+	}
+	w.deleted = append(w.deleted, id)
+	return nil
 }
 func (w *fakeUpdates) Edit(_ context.Context, _ telegram.Scope, _ int64, body string) error {
 	w.body = body

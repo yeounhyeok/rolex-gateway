@@ -120,6 +120,23 @@ func (c *Client) postAttempt(ctx context.Context, method string, body, result an
 	return nil
 }
 
+// DeleteProgress is only used for confirmed bot previews after a new reply
+// was delivered. A delete can never trigger another send.
+func (c *Client) DeleteProgress(ctx context.Context, s telegram.Scope, id int64) error {
+	valid := s.Kind == "topic" && s.Chat < 0 && s.Thread > 0 || s.Kind == "dm" && s.Chat > 0 && s.Thread == 0
+	if !valid || id <= 0 || c.botID <= 0 {
+		return telegram.Denied
+	}
+	var ok bool
+	if err := c.post(ctx, "deleteMessage", map[string]int64{"chat_id": s.Chat, "message_id": id}, &ok); err != nil {
+		return err
+	}
+	if !ok {
+		return errResponse
+	}
+	return nil
+}
+
 // Edit replaces the text of a message this bot sent in the same exact destination.
 // Plain text only; a failure never falls back to anything but the caller's own decision.
 func (c *Client) Edit(ctx context.Context, s telegram.Scope, id int64, text string) error {

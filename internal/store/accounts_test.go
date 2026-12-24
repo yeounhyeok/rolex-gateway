@@ -7,23 +7,27 @@ import (
 	"testing"
 )
 
-func TestSubscriptionRotation(t *testing.T) {
+func TestSubscriptionAffinityAndFailover(t *testing.T) {
 	for _, known := range []bool{false, true} {
 		t.Run(fmt.Sprint(known), func(t *testing.T) {
 			db, scope, policy := chatDB(t)
 			load := backend.Load{Known: known, Peak: 45, Other: 11}
 			pair := [2]Candidate{{"A", "one", load}, {"B", "two", load}}
-			for j, want := range []string{"A", "A", "A", "B", "B", "B", "A"} {
+			for j, want := range []string{"A", "A", "A", "A", "A", "B", "B", "B", "B", "A"} {
+				// Fail over once, stay on the warm alternate after recovery,
+				// then return when the alternate becomes unavailable.
+				pair[0].Unavailable = j == 5
+				pair[1].Unavailable = j == 9
 				id := int64(j + 1)
 				v := chatTurn(t, db, scope, policy, id, fmt.Sprintf("question-%d", id))
 				v.Backend = "claude"
 				ensure(t, db.Pin(&v, pair))
-				if v.Slot != want || v.Resume != (j != 0 && j != 3) {
+				if v.Slot != want || v.Resume != (j != 0 && j != 5) {
 					t.Fatalf("turn %d: wanted %s, got %s resume=%t", id, want, v.Slot, v.Resume)
 				}
 				h, e := db.Handoff(v)
 				ensure(t, e)
-				if j == 3 || j == 6 {
+				if j == 5 || j == 9 {
 					if !strings.Contains(h, fmt.Sprintf("question-%d", id-1)) {
 						t.Fatal("missing preceding exchange")
 					}
@@ -37,7 +41,7 @@ func TestSubscriptionRotation(t *testing.T) {
 			}
 			counts, last, e := db.SubscriptionCounts(scope, [2]string{"A", "B"})
 			ensure(t, e)
-			if counts != [2]int{4, 3} || last != "A" {
+			if counts != [2]int{6, 4} || last != "A" {
 				t.Fatal(counts, last)
 			}
 			scope.Thread++
@@ -52,24 +56,24 @@ func TestSubscriptionRotation(t *testing.T) {
 func TestQuotaGapAndAvailability(t *testing.T) {
 	load := func(p, q float64) backend.Load { return backend.Load{Peak: p, Other: q, Known: true} }
 	for _, c := range []struct {
-		a, b   backend.Load
-		streak int
-		want   bool
+		a, b backend.Load
+		want bool
 	}{
-		{load(50, 20), load(47, 10), 1, true},
-		{load(50, 20), load(50, 16), 1, true},
-		{load(50, 20), load(52, 18), 1, false},
-		{load(50, 20), load(52, 18), 3, true},
-		{load(20, 10), load(80, 50), 4, false},
-		{load(100, 20), load(20, 10), 0, true},
-		{load(100, 20), load(100, 10), 5, false},
-		{load(95, 20), load(96, 10), 4, false},
-		{backend.Load{}, load(99, 40), 4, false},
-		{load(99, 40), backend.Load{}, 1, true},
-		{backend.Load{Unavailable: true}, load(10, 5), 1, true},
-		{load(98, 35), backend.Load{Unavailable: true}, 6, false},
+		{load(50, 20), load(47, 10), false},
+		{load(50, 20), load(50, 16), false},
+		{load(94, 20), load(5, 0), false},
+		{load(95, 20), load(30, 5), true},
+		{load(100, 20), load(20, 10), true},
+		{load(100, 20), load(100, 10), false},
+		{load(95, 20), load(96, 10), false},
+		{load(99, 40), load(95, 30), false},
+		{backend.Load{}, load(99, 40), false},
+		{load(99, 40), backend.Load{}, false},
+		{load(100, 40), backend.Load{}, true},
+		{backend.Load{Unavailable: true}, load(10, 5), true},
+		{load(98, 35), backend.Load{Unavailable: true}, false},
 	} {
-		if switchLogin(c.a, c.b, c.streak) != c.want {
+		if switchLogin(c.a, c.b) != c.want {
 			t.Fatal(c)
 		}
 	}

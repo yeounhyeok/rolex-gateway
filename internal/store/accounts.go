@@ -115,33 +115,17 @@ func (s *Store) Pin(t *Turn, pair [2]Candidate) error {
 	return nil
 }
 
-// Don't alternate every prompt: a new login loses the hot prompt cache.
-// Compare the more constrained window first, as for a new assignment.
-func switchLogin(current, spare backend.Load, streak int) bool {
+// Keep the last confirmed transcript warm. The peak covers both the
+// five-hour and weekly windows. Unknown load alone never evicts a session.
+func switchLogin(current, spare backend.Load) bool {
 	if spare.Exhausted() {
 		return false
 	}
 	if current.Exhausted() {
 		return true
 	}
-	if current.Known && spare.Known {
-		diff := current.Peak - spare.Peak
-		if diff == 0 {
-			diff = current.Other - spare.Other
-		}
-		if diff >= 3 {
-			return true
-		}
-		if diff <= -3 {
-			return false
-		}
-		if current.Peak >= 95 || spare.Peak >= 95 {
-			return diff > 0 || diff == 0 && streak >= 3
-		}
-	} else if current.Known && current.Peak >= 95 || spare.Known && spare.Peak >= 95 {
-		return spare.PreferTo(current)
-	}
-	return streak >= 3
+	// Do not bounce between two almost exhausted logins.
+	return current.Known && current.Peak >= 95 && spare.Known && spare.Peak < 95
 }
 
 // Return only counters for the operator's own chat. Keep identities, other
@@ -158,20 +142,17 @@ func (s *Store) SubscriptionCounts(scope telegram.Scope, slots [2]string) (count
 }
 
 // Each enrolled account keeps a separate CLI history under its own private
-// config directory. Only count successful replies on this binding.
+// config directory. Use execution order: a follow-up may have been registered much earlier.
 func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) error {
 	other := pair[0]
 	if other.Slot == primary.Slot {
 		other = pair[1]
 	}
 	var last string
-	var streak int
-	err := tx.QueryRow(`WITH recent AS (
- SELECT coalesce(to1.ord,c.seq) AS ord,c.backend,o.state FROM confirmed_turns c JOIN outbox o USING(seq) LEFT JOIN turn_order to1 ON to1.seq=c.seq
- WHERE native=? AND c.backend IN ('claude','claude-alt') ORDER BY ord DESC LIMIT 3)
- SELECT coalesce((SELECT backend FROM recent ORDER BY ord DESC LIMIT 1),''),
- count(*) FILTER(WHERE state='sent' AND backend=(SELECT backend FROM recent ORDER BY ord DESC LIMIT 1))
- FROM recent`, t.Native).Scan(&last, &streak)
+	err := tx.QueryRow(`SELECT coalesce((
+ SELECT c.backend FROM confirmed_turns c LEFT JOIN turn_order o ON o.seq=c.seq
+ WHERE c.native=? AND c.backend IN ('claude','claude-alt')
+ ORDER BY coalesce(o.ord,c.seq) DESC LIMIT 1),'')`, t.Native).Scan(&last)
 	if err != nil {
 		return err
 	}
@@ -183,7 +164,7 @@ func selectLogin(tx *sql.Tx, t *Turn, primary Candidate, pair [2]Candidate) erro
 	if current.Exhausted() && spare.Exhausted() {
 		return NoAccount
 	}
-	if switchLogin(current.Load, spare.Load, streak) {
+	if switchLogin(current.Load, spare.Load) {
 		t.Alternate = !t.Alternate
 	}
 	if t.Alternate {

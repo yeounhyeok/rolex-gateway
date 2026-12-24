@@ -119,12 +119,12 @@ func TestBalanceAndProviderHistory(t *testing.T) {
 		return d
 	}
 	run(1, "first")
-	usage["B"] = 11
+	usage["B"] = 40
 	run(2, "second")
 	if len(turns) != 1 || turns[0].Slot != "B" {
 		t.Fatal("warm session lost")
 	}
-	usage["B"] = 40
+	usage["B"] = 95
 	run(3, "third")
 	if len(cacheKeys) != 3 || cacheKeys[0] != cacheKeys[1] || cacheKeys[2] == cacheKeys[1] {
 		t.Fatal("wrong login for skill cache", cacheKeys)

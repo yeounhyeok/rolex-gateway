@@ -94,7 +94,7 @@ func answerFooter(d store.Delivery) string {
 	return model + " · " + effort + " · 컨텍스트 " + usage
 }
 
-// Reserve space for the footer even when a streaming edit falls back to send.
+// Reserve space for the footer on the new final message.
 func finalText(body, model string) string {
 	const notice = "\n… 텔레그램 길이 제한으로 일부만 표시합니다."
 	footer := ""
@@ -284,15 +284,21 @@ func (edits liveEdits) liveStep(ctx context.Context, g *gateway.Engine, wire liv
 	}
 }
 
-// Finish the exact preview for this turn. Keep the same summary on the
-// outbox send path when the turn finished before its first edit or editing fails.
-func finishLive(ctx context.Context, g *gateway.Engine, wire liveWire, d *store.Delivery) int64 {
+// A preview stays silent. Only the final, newly sent reply notifies the
+// user and supplies a message ID to the durable outbox.
+func sendResponse(ctx context.Context, g *gateway.Engine, wire liveWire, d store.Delivery) (int64, error) {
+	prefix := livePrefix(g, d)
+	d.Body = finalText(prefix+d.Body, answerFooter(d))
+	return wire.Send(ctx, d)
+}
+
+func livePrefix(g *gateway.Engine, d store.Delivery) string {
 	if d.ProgressID != 0 {
-		return 0
+		return ""
 	}
 	l := g.LiveFor(d.Seq)
 	if l == nil || l.Job != d.Job || l.Scope != d.Scope || l.Source != d.Source {
-		return 0
+		return ""
 	}
 	defer g.LiveDrop(d.Seq)
 	v := l.View()
@@ -311,17 +317,26 @@ func finishLive(ctx context.Context, g *gateway.Engine, wire liveWire, d *store.
 		}
 		prefix += fmt.Sprintf("⏱ %s %s · 도구 %d회\n\n", phase, end.Sub(v.Started).Truncate(time.Second), v.ToolCount)
 	}
-	if l.Msg > 0 {
-		if err := wire.Edit(ctx, d.Scope, l.Msg, finalText(prefix+d.Body, answerFooter(*d))); err == nil {
-			return l.Msg
-		} else {
-			fmt.Fprintln(os.Stderr, "relay live final edit failed:", err)
+	return prefix
+}
+
+type progressCleaner interface {
+	DeleteProgress(context.Context, telegram.Scope, int64) error
+}
+
+// Only run after Deliver committed the new reply ID. A failed cleanup is
+// never treated as a failed answer and cannot cause another send.
+func cleanProgress(ctx context.Context, db *store.Store, wire progressCleaner, d store.Delivery, final int64) {
+	ids, err := db.AnswerProgress(d, final)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "telegram progress lookup failed")
+		return
+	}
+	for _, id := range ids {
+		if err := wire.DeleteProgress(ctx, d.Scope, id); err != nil {
+			fmt.Fprintf(os.Stderr, "seq=%d telegram progress cleanup failed\n", d.Seq)
 		}
 	}
-	if v.Job > 0 || v.Followup {
-		d.Body = prefix + d.Body
-	}
-	return 0
 }
 
 // Whitelist progress labels before rendering them to a multi-user chat.

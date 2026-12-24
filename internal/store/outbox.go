@@ -86,6 +86,33 @@ func (s *Store) CompleteDelivery(d Delivery, id int64, blocked bool) error {
 	return nil
 }
 
+// AnswerProgress returns only previews confirmed by the transport for this
+// exact turn and destination, after the final outbox receipt has committed.
+// Keep their IDs for replies already in flight. Restart acknowledgements
+// also use the progress table and must not be removed.
+func (s *Store) AnswerProgress(d Delivery, final int64) ([]int64, error) {
+	if d.ProgressID != 0 || final <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT p.sent_id FROM progress p JOIN inbox i USING(seq) JOIN outbox o USING(seq)
+ WHERE i.seq=? AND i.scope=? AND i.src=? AND i.job=? AND i.cmd IN ('','/job','/continue','/skill')
+ AND o.state='sent' AND o.sent_id=? AND p.state='sent' AND p.sent_id>0
+ AND p.sent_id<>i.src AND p.sent_id<>o.sent_id`, d.Seq, d.Scope.Key(), d.Source, d.Job, final)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // Lower priority than all replies. Sample the current running state on pull;
 // do not accumulate missed heartbeats or disclose any execution output.
 func takeProgress(tx *sql.Tx) (Delivery, error) {
