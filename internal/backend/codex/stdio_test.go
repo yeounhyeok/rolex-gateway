@@ -39,7 +39,7 @@ for line in sys.stdin:
   r=dict(userId="uid",account=dict(type="chatgpt",email="tester@example.invalid"))
  elif k=="model/list":
   if not p.get("cursor"):
-   r={"data":[dict(model="gpt-fixture",displayName="GPT-Fixture",isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="high")]),dict(model="gpt-hidden",hidden=True)],"nextCursor":"next"}
+   r={"data":[dict(model="gpt-fixture",displayName="GPT-Fixture",isDefault=True,inputModalities=["text","image","audio"],supportedReasoningEfforts=[dict(reasoningEffort="high")]),dict(model="gpt-hidden",hidden=True)],"nextCursor":"next"}
   else:
    assert p["cursor"]=="next"
    r={"data":[dict(model="gpt-second",displayName="GPT-Latest",supportedReasoningEfforts=[dict(reasoningEffort="low")]),dict(model="gpt-fixture")]}
@@ -63,6 +63,9 @@ for line in sys.stdin:
   if k=="thread/fork":
    r["thread"]["forkedFromId"]=p["threadId"] if not p["threadId"].endswith("44") else tid
  elif k=="turn/start":
+  if p["input"][-1]["text"]=="recording":
+   assert p["input"][0]==dict(type="localAudio",path=os.path.join(os.getcwd(),"sound.wav"))
+  else:assert not any(part["type"]=="localAudio" for part in p["input"])
   emit(id=m["id"],result=dict(turn={"id":"t"}))
   if p["input"][-1]["text"]=="auth":
    with open("attempt","a") as f:f.write("T")
@@ -79,7 +82,7 @@ for line in sys.stdin:
    event("model/rerouted",toModel="gpt-other")
    event("thread/tokenUsage/updated",tokenUsage=dict(modelContextWindow=333333))
   emit(method="model/rerouted",params=dict(threadId=tid,turnId="old",toModel="gpt-wrong"))
-  if p["input"][-1]["text"] in ("ok","reroute"):
+  if p["input"][-1]["text"] in ("ok","recording","reroute"):
    event("item/completed",item=dict(type="agentMessage",phase="final_answer",text="answer"))
   emit(method="item/completed",params=dict(threadId="unrelated",turnId="t",item=dict(type="agentMessage",text="unrelated")))
   event("turn/completed",turn=dict(status="completed",id="t"))
@@ -101,13 +104,19 @@ for line in sys.stdin:
 	}
 	var id string
 	s := &Stream{Config: cfg, Effort: "high", Prompt: "test", Model: cfg.Default, Bind: func(v string) error { id = v; return nil }}
-	for _, in := range []string{"ok", "reroute", "ok"} {
+	if !cfg.AudioModels["gpt-fixture"] || cfg.AudioModels["gpt-second"] {
+		t.Fatal("audio modalities", cfg.AudioModels)
+	}
+	for _, in := range []string{"ok", "recording", "reroute", "ok"} {
 		want := "gpt-fixture"
 		if in == "reroute" {
 			want = "gpt-other"
 		}
 		var progress, completed []string
 		observed := backend.WithTextComplete(ctx, func(text string) { completed = append(completed, text) })
+		if in == "recording" {
+			observed = backend.WithRecording(observed, filepath.Join(dir, "sound.wav"))
+		}
 		r, err := s.Send(observed, in, func(s string) { progress = append(progress, s) })
 		if in == "reroute" && r.ContextWindow != 333333 || in != "reroute" && r.ContextWindow != 258048 {
 			t.Fatalf("wrong effective window on %s: %d, %v", in, r.ContextWindow, err)

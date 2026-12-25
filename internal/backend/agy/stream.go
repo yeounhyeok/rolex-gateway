@@ -286,13 +286,6 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 	if Blocked(s.Config.Home) {
 		return zero, backend.ErrAccount
 	}
-	if s.cmd == nil {
-		if err := s.start(); err != nil {
-			return zero, err
-		}
-	}
-	stop := context.AfterFunc(ctx, func() { s.kill(); _ = s.out.Close() })
-	defer stop()
 	content, hash := text, hashOf(s.Prompt)
 	guide := s.Prompt != "" && hash != s.PromptHash
 	if guide {
@@ -302,6 +295,20 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 		}
 		content = label + "\n" + s.Prompt + "\n\n" + text
 	}
+	if path := backend.Recording(ctx); path != "" {
+		if s.cmd != nil {
+			s.Close()
+			s.cmd, s.once = nil, sync.Once{}
+		}
+		return s.mediaTurn(ctx, path, content, hash, guide, delta)
+	}
+	if s.cmd == nil {
+		if err := s.start(); err != nil {
+			return zero, err
+		}
+	}
+	stop := context.AfterFunc(ctx, func() { s.kill(); _ = s.out.Close() })
+	defer stop()
 	msg := map[string]any{"event": "user", "message": map[string]any{"content": content}}
 	if e := json.NewEncoder(s.in).Encode(msg); e != nil {
 		return zero, e

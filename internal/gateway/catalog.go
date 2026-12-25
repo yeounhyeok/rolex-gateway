@@ -41,6 +41,7 @@ func (g *Engine) UpdateModels(sub [2]claude.Catalog, c codex.Config, a agy.Confi
 			// Keep the shared authentication refresh gate for this login.
 			g.codex.Models, g.codex.Efforts, g.codex.Default = c.Models, c.Efforts, c.Default
 			g.codex.DisplayNames = c.DisplayNames
+			g.codex.AudioModels = c.AudioModels
 		}
 	} else if len(g.codex.Models) > 0 {
 		previous = append(previous, "Codex")

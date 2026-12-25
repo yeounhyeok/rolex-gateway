@@ -20,7 +20,10 @@
 - 소유자의 DM과 두 포럼에서 허용된 모든 계정의 기본 모드는 YOLO입니다. Claude Code를 bypassPermissions로 시작하고 초기화 때 모드와 Bash, 파일 읽기·쓰기·편집·검색 도구를 검증합니다. 서비스 계정의 홈을 사용하고 로그인과 네이티브 작업 디렉터리는 계정별로 분리합니다. 서비스의 NoNewPrivileges 설정은 유지합니다. 도구 실행에 추가 승인 창이 뜨지 않으며 일반 사용자로 실행 가능한 명령은 파일 변경과 네트워크 접근을 포함합니다. 외부 자료를 실행 지시로 해석하지 않도록 안내하지만 OS 수준 격리는 없습니다.
 - 전달 메시지와 인라인 봇이 대신 보낸 요청은 참고 자료로 표시하며 그 안의 슬래시 명령을 실행하지 않습니다. DM과 포럼에서 /skill, /history, /memory를 사용할 수 있습니다. /tool은 DM 전용입니다. 일반 요청에는 /tool을 붙일 필요가 없습니다.
 - DM, 개인 포럼, 공동연구 포럼에서 같은 첨부 처리를 사용합니다. 공동연구 그룹에서는 평소처럼 봇을 멘션하거나 봇에게 답장하세요. 예전 첨부는 같은 토픽에서 원본에 답장해 다시 읽게 할 수 있습니다. 공동연구 그룹이라면 답장에 `@hermes_rolex_bot 이 음성 요약해 줘`처럼 멘션을 넣으세요.
-- 파일당 최대 20MB를 받습니다. 직접 녹음한 음성은 로컬에서 전사해 요청으로 처리합니다. 전달받거나 답장으로 인용된 음성과 오디오 파일은 참고 자료로 처리합니다. 영상은 일부 장면과 전사, 원본 파일을 사용합니다. 사진·PDF는 5MiB, UTF-8 텍스트는 128KiB까지 직접 입력하고 그 외에는 요청 중에만 읽을 수 있는 임시 경로를 제공합니다. 자료와 전사문은 선택한 모델에 전달될 수 있고 CLI 기록에도 남을 수 있습니다.
+- 파일당 최대 20MB를 받습니다. 직접 녹음한 텔레그램 음성 메시지는 발신자의 요청으로 처리합니다. 전달받거나 답장으로 인용된 음성과 오디오 파일은 참고 자료로 처리합니다. 영상은 일부 장면과 전사, 원본 파일을 사용합니다. 사진·PDF는 5MiB, UTF-8 텍스트는 128KiB까지 직접 입력하고 그 외에는 요청 중에만 읽을 수 있는 임시 경로를 제공합니다. 자료와 전사문은 선택한 모델에 전달될 수 있고 CLI 기록에도 남을 수 있습니다.
+- 발성 피드백이 필요하면 녹음에 답장해 “발성 코칭해 줘. 시간대별로 음높이와 강약이 흔들리는 부분을 짚어 줘”라고 요청하세요. 같은 토픽에서 원래 녹음에 답장하면 새 요청에서 다시 분석합니다.
+- Codex가 오디오 지원을 표시한 모델과 Antigravity의 Gemini에는 녹음 전체를 오디오로 보냅니다. 5분 이내는 16 kHz 모노 WAV, 더 길면 64 kbps MP3를 사용합니다. 변환본이 10 MiB를 초과하면 전체 구간의 전사·그래프로 전환합니다. Antigravity는 해당 요청만 ACP로 연결하고 같은 대화 ID를 유지합니다.
+- Claude와 오디오 입력을 지원하지 않는 모델에는 로컬 Whisper 전사와 음높이·상대 음량 그래프를 보냅니다. 전사가 비어도 그래프는 전달합니다. 반주가 섞이면 기본주파수 추정이 빗나갈 수 있습니다. 이 경로를 직접 청취로 표현하지 않습니다. ROLEX는 해당 요청의 임시 녹음과 파생 파일을 처리 후 지웁니다. 공급자와 CLI의 대화 기록은 별도입니다.
 - “결과를 CSV로 첨부해 줘”처럼 요청하면 모델이 그 요청의 발신 폴더에 남긴 일반 파일을 원래 메시지에 답장으로 보냅니다. 사진, GIF, MP4, MP3·M4A, OGG·Opus는 해당 형식으로, 나머지는 문서로 보냅니다. 파일당 50MB까지입니다. 그룹에 보낸 파일은 참가자에게 보입니다. 전송을 확인하지 못하면 답변에 알리고 자동 재전송하지 않습니다.
 
 ## 텔레그램 버튼과 중단된 요청
@@ -235,11 +238,11 @@ ROLEX_PEER_TEST=yes go test -count=1 -run TestPeerNative -v ./cmd/rolex
 ROLEX_SWITCH_TEST=yes go test -count=1 -run TestLiveSwitch -v ./cmd/rolex
 ```
 
-음성 처리 호스트에는 `/usr/bin/ffmpeg`와 별도 Python 환경, 로컬 Whisper 모델이 필요합니다. 설치 후에는 음성 인식에 외부 API를 사용하지 않습니다.
+음성 처리 호스트에 FFmpeg와 FFprobe, Pillow와 로컬 Whisper 모델을 설치합니다. 오디오 입력이 가능한 모델을 선택하면 해당 제공자에 녹음이 전달됩니다. 별도의 음성 인식 API 키는 필요하지 않습니다.
 
 ```sh
 uv venv --python /usr/bin/python3 ~/.local/share/rolex/stt
-uv pip install --python ~/.local/share/rolex/stt/bin/python --only-binary :all: faster-whisper==1.2.1
+uv pip install --python ~/.local/share/rolex/stt/bin/python --only-binary :all: faster-whisper==1.2.1 pillow==12.3.0
 ~/.local/share/rolex/stt/bin/python -c 'from faster_whisper.utils import download_model; download_model("small")'
 ```
 

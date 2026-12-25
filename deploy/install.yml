@@ -5,7 +5,7 @@
   gather_facts: false
   vars:
     repo: /home/ubuntu/work/rolex-gateway
-    digest: 1bccdc649448d51cb1683e3fa7b849608aff597710cb7a36e2310afe91fa4dc7
+    digest: 80ed9148a2e1e5a6e8ddf31426221cef37bdc9ed11995fda9ad399d9af7a98c4
   tasks:
     - name: Verify staged build
       ansible.builtin.stat:
@@ -58,7 +58,7 @@
         - {src: rolex_ops_runtime.md, dest: references/runtime.md}
     - name: Verify offline speech recognition before replacing a running gateway
       ansible.builtin.command:
-        argv: [/home/ubuntu/.local/share/rolex/stt/bin/python, -B, -c, "import faster_whisper, shutil; from faster_whisper.utils import download_model; assert shutil.which('ffmpeg') and download_model('small', local_files_only=True)"]
+        argv: [/home/ubuntu/.local/share/rolex/stt/bin/python, -B, -c, "import faster_whisper, shutil; from PIL import ImageFont; from faster_whisper.utils import download_model; assert ImageFont.load_default(size=14) and shutil.which('ffmpeg') and download_model('small', local_files_only=True)"]
       environment:
         HF_HUB_OFFLINE: "1"
       changed_when: false

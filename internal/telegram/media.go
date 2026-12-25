@@ -51,7 +51,7 @@ func (m *Message) Media() (*File, string) {
 			return d, "text"
 		}
 		switch ext {
-		case ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".wav", ".aac", ".flac", ".amr", ".aiff", ".wma":
+		case ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".m4b", ".wav", ".aac", ".flac", ".amr", ".aiff", ".aif", ".wma", ".caf", ".weba":
 			return d, "audio"
 		case ".gif", ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".3gp":
 			return d, "video"

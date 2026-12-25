@@ -10,6 +10,19 @@ import (
 
 type mediaKey struct{}
 
+// The recording payload is request-scoped audio or a rendered chart.
+// Its path is created by the gateway, never supplied by the sender.
+type recordingKey struct{}
+
+func WithRecording(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, recordingKey{}, path)
+}
+
+func Recording(ctx context.Context) string {
+	path, _ := ctx.Value(recordingKey{}).(string)
+	return path
+}
+
 func WithAttachment(ctx context.Context, kind string, data []byte) (context.Context, bool) {
 	if len(data) == 0 || len(data) > 5<<20 {
 		return ctx, false

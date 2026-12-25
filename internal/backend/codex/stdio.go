@@ -29,6 +29,7 @@ type Config struct {
 	Models                               []string
 	DisplayNames                         map[string]string
 	Efforts                              map[string][]string
+	AudioModels                          map[string]bool
 }
 type wire struct {
 	ID                    json.RawMessage
@@ -167,6 +168,7 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 	cfg.Models = nil
 	cfg.DisplayNames = make(map[string]string)
 	cfg.Efforts = map[string][]string{}
+	cfg.AudioModels = map[string]bool{}
 	cfg.Default = ""
 	params := obj{}
 	seen := make(map[string]bool)
@@ -175,6 +177,7 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 			Data []struct {
 				Model, DisplayName        string
 				IsDefault, Hidden         bool
+				InputModalities           []string
 				SupportedReasoningEfforts []struct{ ReasoningEffort string }
 			}
 			NextCursor string
@@ -187,6 +190,7 @@ func Probe(ctx context.Context, cfg Config) (Config, error) {
 				continue
 			}
 			cfg.Models = append(cfg.Models, x.Model)
+			cfg.AudioModels[x.Model] = slices.Contains(x.InputModalities, "audio")
 			// Preserve provider spelling only for labels identifying the full ID.
 			if strings.HasPrefix(x.DisplayName, "GPT-") && strings.EqualFold(strings.ReplaceAll(x.DisplayName, " ", "-"), x.Model) {
 				cfg.DisplayNames[x.Model] = x.DisplayName
@@ -373,6 +377,13 @@ func (s *Stream) Send(ctx context.Context, text string, delta func(string)) (bac
 	})
 	defer stop()
 	inputs := []obj{}
+	if path := backend.Recording(ctx); path != "" {
+		name := filepath.Base(path)
+		if !s.Config.AudioModels[s.Model] || !filepath.IsAbs(path) || (name != "sound.wav" && name != "sound.mp3") {
+			return zero, backend.ErrProtocol
+		}
+		inputs = append(inputs, obj{"type": "localAudio", "path": path})
+	}
 	if block := backend.Attachment(ctx); block != nil {
 		switch block["type"] {
 		case "text":
