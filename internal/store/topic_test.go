@@ -209,3 +209,84 @@ func TestObservedMedia(t *testing.T) {
 		t.Fatal("direct chats are not kept")
 	}
 }
+
+func TestObserveAnswerAllowsFinalCommands(t *testing.T) {
+	db, e := Open(t.TempDir() + "/db")
+	ensure(t, e)
+	defer db.Close()
+	sc := telegram.Scope{Chat: -10, Kind: "topic", Thread: 3, Access: "research-owner"}
+	for _, tc := range []struct {
+		mid  int64
+		d    Delivery
+		want bool
+	}{
+		{10, Delivery{Scope: sc, Command: "", Body: "chat"}, true},
+		{11, Delivery{Scope: sc, Command: "/job", Body: "#1119 done · 결과"}, true},
+		{12, Delivery{Scope: sc, Command: "/skill", Body: "skill"}, true},
+		{13, Delivery{Scope: sc, Command: "/continue", Body: "cont"}, true},
+		{14, Delivery{Scope: sc, Command: "/job", ProgressID: 7, Body: "working"}, false},
+		{15, Delivery{Scope: sc, Command: "", ProgressID: 8, Body: "preview"}, false},
+		{16, Delivery{Scope: sc, Command: "/status", Body: "ok"}, false},
+		{17, Delivery{Scope: sc, Command: "/job", Job: 2, Body: "private job"}, false},
+		{18, Delivery{Scope: telegram.Scope{Chat: 10, Kind: "dm", Access: "owner-dm"}, Command: "/job", Body: "dm"}, false},
+	} {
+		ensure(t, db.ObserveAnswer(tc.d, tc.mid))
+		var body string
+		err := db.db.QueryRow("SELECT body FROM topic_lines WHERE chat=? AND thread=? AND mid=?", sc.Chat, sc.Thread, tc.mid).Scan(&body)
+		got := err == nil && body == tc.d.Body
+		if got != tc.want {
+			t.Fatalf("mid=%d cmd=%q progress=%d got=%t want=%t err=%v", tc.mid, tc.d.Command, tc.d.ProgressID, got, tc.want, err)
+		}
+	}
+}
+
+func TestReplyTargetExplicitOutboxAndMissing(t *testing.T) {
+	db, e := Open(t.TempDir() + "/db")
+	ensure(t, e)
+	defer db.Close()
+	now := time.Now().Unix()
+	sc := telegram.Scope{Bot: "test_bot", Chat: -10, Kind: "topic", Thread: 470, Access: "research-owner"}
+	otherTopic := telegram.Scope{Bot: "test_bot", Chat: -10, Kind: "topic", Thread: 9, Access: "research-owner"}
+	insertOutbox := func(seq int64, scope telegram.Scope, cmd string, sentID int64, body string) {
+		key, _ := json.Marshal(scope)
+		_, e := db.db.Exec(`INSERT INTO inbox(seq,bot,uid,scope,job,cmd,body,src,state,created) VALUES(?,?,?,?,0,?,'q',?,'done',?)`,
+			seq, scope.Bot, seq, string(key), cmd, sentID-1, now-100)
+		ensure(t, e)
+		_, e = db.db.Exec(`INSERT INTO outbox(seq,body,state,sent_id) VALUES(?,?,'sent',?)`, seq, body, sentID)
+		ensure(t, e)
+	}
+	insertOutbox(1119, sc, "/job", 9204, "#1119 done · 새 얼굴 64장 결과")
+	insertOutbox(1120, otherTopic, "/job", 9205, "secret other topic")
+	insertOutbox(1121, sc, "/job", 9206, "password = leakvalue")
+	ensure(t, db.Observe(-10, 470, 10542, now-50, 0, "봇 용봇", "CLIP 실험 결과"))
+	ensure(t, db.Observe(-10, 470, 10649, now-10, 9204, "운혁", "이거 관련해서 뭐 말할까요?"))
+	turn := Turn{Scope: sc, Source: 10649}
+	got, e := db.TopicContext(&turn, nil, false)
+	ensure(t, e)
+	if !strings.Contains(got, "[답장 대상 · 사용자가 이 메시지에 직접 답장했습니다") || !strings.Contains(got, "#1119 done · 새 얼굴 64장 결과") {
+		t.Fatalf("missing recovered reply target: %s", got)
+	}
+	if strings.Count(got, "#1119 done · 새 얼굴 64장 결과") != 1 || !strings.Contains(got, "CLIP 실험 결과") {
+		t.Fatalf("reply target duplicated or context dropped: %s", got)
+	}
+	// Cross-topic outbox, redacted outbox, and completely unknown reply must not leak.
+	for _, tc := range []struct {
+		src, reply int64
+		forbid     string
+	}{
+		{10650, 9205, "secret other topic"},
+		{10651, 9206, "leakvalue"},
+		{10652, 9999, "CLIP 실험 결과"},
+	} {
+		ensure(t, db.Observe(-10, 470, tc.src, now, tc.reply, "운혁", "확인"))
+		tt := Turn{Scope: sc, Source: tc.src}
+		ctx, e := db.TopicContext(&tt, nil, false)
+		ensure(t, e)
+		if !strings.Contains(ctx, fmt.Sprintf("ID=%d · 원문을 찾지 못했습니다", tc.reply)) {
+			t.Fatalf("reply=%d missing notice: %s", tc.reply, ctx)
+		}
+		if tc.reply != 9999 && strings.Contains(ctx, tc.forbid) {
+			t.Fatalf("reply=%d leaked %q: %s", tc.reply, tc.forbid, ctx)
+		}
+	}
+}

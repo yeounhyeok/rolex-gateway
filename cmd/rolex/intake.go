@@ -85,12 +85,22 @@ func (i intake) accept(u tgwire.Incoming, _ json.RawMessage) error {
 		var reply int64
 		if r := m.Reply; r != nil && r.Chat.ID == m.Chat.ID && r.ID > 0 && r.ID < m.ID && (!m.Topic || r.ID != thread) && (r.Topic && r.Thread == thread || !r.Topic && thread == 1) {
 			reply = r.ID
+			body := r.Text
+			if body == "" {
+				body = r.Caption
+			}
 			// Telegram supplies the original even when it predates the listener.
-			if r.Date > 0 && r.From.ID != i.c.BotID {
-				body := r.Text
-				if body == "" {
-					body = r.Caption
+			if r.From.ID == i.c.BotID {
+				stamp := r.Date
+				if stamp <= 0 {
+					stamp = m.Date
 				}
+				if body != "" {
+					if e := i.db.ObserveIfMissing(m.Chat.ID, thread, r.ID, stamp, 0, "ROLEX", body); e != nil {
+						return e
+					}
+				}
+			} else if r.Date > 0 {
 				if e := i.observeRoom(m.Chat.ID, thread, r, 0, body); e != nil {
 					return e
 				}

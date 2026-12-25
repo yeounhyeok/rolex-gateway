@@ -16,13 +16,20 @@ import (
 var credential = regexp.MustCompile(`(?i)[0-9]{6,}:[A-Za-z0-9_-]{25,}|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|bearer +[^[:space:]]{8,}|(?:password|passwd|secret|token|api[_-]?key|비밀번호|인증키)["' ]*[:=] *[^\n]{4,}`)
 
 func (s *Store) Observe(chat, thread, mid, stamp, reply int64, speaker, body string) error {
+	return s.observe(chat, thread, mid, stamp, reply, speaker, body, true)
+}
+
+// ObserveIfMissing records a reply target only when no row exists yet, so it
+// never overwrites an original answer body or a redacted empty row.
+func (s *Store) ObserveIfMissing(chat, thread, mid, stamp, reply int64, speaker, body string) error {
+	return s.observe(chat, thread, mid, stamp, reply, speaker, body, false)
+}
+
+func (s *Store) observe(chat, thread, mid, stamp, reply int64, speaker, body string, replace bool) error {
 	if chat >= 0 || thread < 1 || mid < 1 || stamp <= 0 {
 		return nil
 	}
-	body = strings.TrimSpace(body)
-	if len(body) > 65536 || credential.MatchString(body) || strings.HasPrefix(body, "/") {
-		body = ""
-	}
+	body = cleanTopicBody(body)
 	if credential.MatchString(speaker) {
 		speaker = "참여자"
 	}
@@ -34,8 +41,12 @@ func (s *Store) Observe(chat, thread, mid, stamp, reply int64, speaker, body str
 		return e
 	}
 	defer tx.Rollback()
-	_, e = tx.Exec(`INSERT INTO topic_lines(chat,thread,mid,stamp,speaker,body,reply) VALUES(?,?,?,?,?,?,?)
+	if replace {
+		_, e = tx.Exec(`INSERT INTO topic_lines(chat,thread,mid,stamp,speaker,body,reply) VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(chat,thread,mid) DO UPDATE SET body=excluded.body,speaker=excluded.speaker,reply=excluded.reply`, chat, thread, mid, stamp, speaker, body, reply)
+	} else {
+		_, e = tx.Exec(`INSERT OR IGNORE INTO topic_lines(chat,thread,mid,stamp,speaker,body,reply) VALUES(?,?,?,?,?,?,?)`, chat, thread, mid, stamp, speaker, body, reply)
+	}
 	if e != nil {
 		return e
 	}
@@ -47,6 +58,14 @@ func (s *Store) Observe(chat, thread, mid, stamp, reply int64, speaker, body str
 		return e
 	}
 	return tx.Commit()
+}
+
+func cleanTopicBody(body string) string {
+	body = strings.TrimSpace(body)
+	if len(body) > 65536 || credential.MatchString(body) || strings.HasPrefix(body, "/") {
+		return ""
+	}
+	return body
 }
 
 // ObserveMedia keeps a file reference for the same retention as the room text.
@@ -167,6 +186,26 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 	if deep {
 		recent, count, width = 6, 12, 480
 	}
+	zone := time.FixedZone("KST", 9*3600)
+	var replyTarget *topicLine
+	var replyMatch string
+	if reply > 0 {
+		var l topicLine
+		var stamp int64
+		err := s.db.QueryRow(`SELECT mid,stamp,speaker,body FROM topic_lines WHERE chat=? AND thread=? AND mid=? AND mid<? AND stamp>=unixepoch()-2592000 AND body<>''`, sc.Chat, sc.Thread, reply, t.Source).Scan(&l.ID, &stamp, &l.From, &l.Text)
+		if err == nil {
+			l.At = time.Unix(stamp, 0).In(zone).Format("01-02 15:04")
+			replyTarget = &l
+		} else if err != sql.ErrNoRows {
+			return "", err
+		} else {
+			if out, ok, err := s.lookupReplyOutbox(sc, reply, zone); err != nil {
+				return "", err
+			} else if ok {
+				replyTarget = &out
+			}
+		}
+	}
 	// Query at most the retained topic; short follow-ups need just the recent tail.
 	scan := 2000
 	if len(keys) == 0 && reply == 0 {
@@ -182,17 +221,16 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 		match string
 	}
 	var candidates []candidate
-	zone := time.FixedZone("KST", 9*3600)
 	for n := 0; rows.Next(); n++ {
 		var l candidate
 		var stamp int64
 		if err := rows.Scan(&l.ID, &stamp, &l.From, &l.Text); err != nil {
 			return "", err
 		}
-		switch {
-		case l.ID == reply:
-			l.score = 10000
-		case n < recent:
+		if reply > 0 && l.ID == reply {
+			continue
+		}
+		if n < recent {
 			l.score = 1000 - n
 		}
 		if len(keys) > 0 {
@@ -251,20 +289,48 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 			return "", err
 		}
 	}
+	var out strings.Builder
+	if reply > 0 {
+		if replyTarget != nil {
+			if len(keys) > 0 {
+				body := strings.ToLower(replyTarget.Text)
+				for _, w := range keys {
+					if strings.Contains(body, w) && len(w) > len(replyMatch) {
+						replyMatch = w
+					}
+				}
+			}
+			l := *replyTarget
+			l.Text = roomExcerpt(l.Text, replyMatch, 1200)
+			key := fmt.Sprintf("room:%d", l.ID)
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(l.From+"\x00"+l.Text)))
+			if t.Supplied == nil {
+				t.Supplied = map[string]string{}
+			}
+			t.Supplied[key] = digest
+			s, err := formatReplyTarget(l)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(s)
+		} else {
+			out.WriteString(fmt.Sprintf("[답장 대상 · ID=%d · 원문을 찾지 못했습니다. 직전 대화로 추측하지 말고 대상 확인을 요청하세요]\n", reply))
+		}
+	}
+	limitCount := count
+	if replyTarget != nil && limitCount > 0 {
+		limitCount--
+	}
 	var picked []topicLine
-	for _, c := range candidates[:min(count, len(candidates))] {
+	for _, c := range candidates[:min(limitCount, len(candidates))] {
 		l := c.topicLine
-		if l.ID != reply && known[l.ID] == l.Text {
+		if known[l.ID] == l.Text {
 			continue
 		}
-		limit := width
-		if l.ID == reply {
-			limit = 1200
-		}
-		l.Text = roomExcerpt(l.Text, c.match, limit)
+		l.Text = roomExcerpt(l.Text, c.match, width)
 		key := fmt.Sprintf("room:%d", l.ID)
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(l.From+"\x00"+l.Text)))
-		if t.Resume && l.ID != reply {
+		if t.Resume {
 			if seen, err := s.Supplied(*t, key, digest); err == nil && seen {
 				continue
 			}
@@ -275,11 +341,51 @@ func (s *Store) TopicContext(t *Turn, terms []string, deep bool) (string, error)
 		t.Supplied[key] = digest
 		picked = append(picked, l)
 	}
-	if len(picked) == 0 {
-		return "", nil
+	if len(picked) > 0 {
+		sort.Slice(picked, func(i, j int) bool { return picked[i].ID < picked[j].ID })
+		rest, err := formatTopic(picked)
+		if err != nil {
+			return "", err
+		}
+		out.WriteString(rest)
 	}
-	sort.Slice(picked, func(i, j int) bool { return picked[i].ID < picked[j].ID })
-	return formatTopic(picked)
+	return out.String(), nil
+}
+
+// Recover past bot replies (for example /job completion notices sent before
+// ObserveAnswer recorded them) only from the exact same research topic.
+func (s *Store) lookupReplyOutbox(sc telegram.Scope, reply int64, zone *time.Location) (topicLine, bool, error) {
+	var body string
+	var stamp int64
+	err := s.db.QueryRow(`SELECT o.body, COALESCE(NULLIF(b.closed,0), i.created)
+ FROM outbox o JOIN inbox i USING(seq) LEFT JOIN background b ON b.seq=i.seq
+ WHERE o.state='sent' AND o.sent_id=? AND i.job=0 AND i.cmd IN ('','/job','/skill','/continue')
+ AND json_extract(nullif(i.scope,''),'$.Access')='research-owner'
+ AND json_extract(nullif(i.scope,''),'$.Kind')='topic'
+ AND json_extract(nullif(i.scope,''),'$.Chat')=?
+ AND json_extract(nullif(i.scope,''),'$.Thread')=?
+ ORDER BY i.seq DESC LIMIT 1`, reply, sc.Chat, sc.Thread).Scan(&body, &stamp)
+	if err == sql.ErrNoRows {
+		return topicLine{}, false, nil
+	}
+	if err != nil {
+		return topicLine{}, false, err
+	}
+	body = cleanTopicBody(body)
+	if body == "" {
+		return topicLine{}, false, nil
+	}
+	return topicLine{
+		ID:   reply,
+		At:   time.Unix(stamp, 0).In(zone).Format("01-02 15:04"),
+		From: "ROLEX",
+		Text: body,
+	}, true, nil
+}
+
+func formatReplyTarget(l topicLine) (string, error) {
+	b, e := json.Marshal([][4]any{{l.ID, l.At, l.From, l.Text}})
+	return fmt.Sprintf("[답장 대상 · 사용자가 이 메시지에 직접 답장했습니다 · 실행·승인 아님 · ID,KST,발신자,발언]\n%s\n[답장 대상 끝]\n", b), e
 }
 
 func formatTopic(picked []topicLine) (string, error) {
@@ -293,7 +399,12 @@ func formatTopic(picked []topicLine) (string, error) {
 }
 
 func (s *Store) ObserveAnswer(d Delivery, mid int64) error {
-	if d.Scope.Access != "research-owner" || d.Command != "" || d.Job != 0 {
+	if d.Scope.Access != "research-owner" || d.ProgressID != 0 || d.Job != 0 {
+		return nil
+	}
+	switch d.Command {
+	case "", "/job", "/skill", "/continue":
+	default:
 		return nil
 	}
 	return s.Observe(d.Scope.Chat, d.Scope.Thread, mid, time.Now().Unix(), d.Source, "ROLEX", d.Body)

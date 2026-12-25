@@ -107,3 +107,46 @@ func TestPeerProgressAndFinalEdit(t *testing.T) {
 		t.Fatal("human reply dropped")
 	}
 }
+
+func TestObserveBotReplyIfMissing(t *testing.T) {
+	now := time.Now().Unix()
+	cfg := relayConfig{Owner: 42, Group: -10, Research: -11, BotID: 100, Since: now - 100, Topics: []int64{470}, Cutover: now - 100}
+	p, _, _, _ := cfg.scopes()
+	db, e := store.Open(filepath.Join(t.TempDir(), "state"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	g := gateway.New(db, func() telegram.Policy { return p }, nil)
+	defer g.Close()
+	i := intake{cfg, db, g, func() {}}
+	send := func(uid, mid, replyID int64, replyText string) {
+		raw := json.RawMessage(fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"date":%d,"chat":{"id":-11,"is_forum":true,"type":"supergroup"},"is_topic_message":true,"message_thread_id":470,"from":{"id":42,"first_name":"운혁"},"text":"@%s 이거 어때","reply_to_message":{"chat":{"id":-11},"message_id":%d,"date":%d,"is_topic_message":true,"message_thread_id":470,"from":{"id":100,"is_bot":true,"first_name":"ROLEX"},"text":%q}}}`,
+			uid, mid, now, relayName, replyID, now-10, replyText))
+		var u tgwire.Incoming
+		if err := json.Unmarshal(raw, &u); err != nil {
+			t.Fatal(err)
+		}
+		if err := i.accept(u, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Missing bot message gets cached from Telegram's reply_to_message payload.
+	send(1, 200, 150, "#1119 done · fallback body")
+	// Existing bot message body must not be overwritten by Telegram preview text.
+	if err := db.Observe(-11, 470, 151, now-5, 0, "ROLEX", "original stored body"); err != nil {
+		t.Fatal(err)
+	}
+	send(2, 201, 151, "truncated preview with footer")
+
+	turn := store.Turn{Scope: telegram.Scope{Chat: -11, Kind: "topic", Thread: 470, Access: "research-owner"}, Source: 200}
+	got, err := db.TopicContext(&turn, nil, false)
+	if err != nil || !strings.Contains(got, "#1119 done · fallback body") || !strings.Contains(got, `"ROLEX"`) {
+		t.Fatalf("missing bot reply fallback: %q err=%v", got, err)
+	}
+	turn2 := store.Turn{Scope: turn.Scope, Source: 201}
+	got2, err := db.TopicContext(&turn2, nil, false)
+	if err != nil || !strings.Contains(got2, "original stored body") || strings.Contains(got2, "truncated preview") {
+		t.Fatalf("existing bot reply overwritten: %q err=%v", got2, err)
+	}
+}
